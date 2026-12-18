@@ -265,6 +265,20 @@ export default function App() {
     }
 
     scene.onPointerObservable.add((info) => {
+      if (info.type === PointerEventTypes.POINTERDOUBLETAP) {
+        if (focusCtl.isActive()) { focusCtl.exit(); return }
+        const hit = pickMachine()
+        if (hit) {
+          // Doppelklick auf irgendein Teil der Maschine = Klick aufs Bedienpult → Leitstand betreten
+          hoverRef.current = null
+          setHover(null)
+          focusCtl.enter(hit.id)
+        } else if (hoverRef.current?.pinned) {
+          hoverRef.current = null
+          setHover(null)
+        }
+        return
+      }
       if (info.type !== PointerEventTypes.POINTERTAP || layoutModeRef.current) return // TAP = Klick ohne Drag
       if (focusCtl.isActive()) { focusCtl.exit(); return } // Klick irgendwo → Leitstand verlassen
       const hit = pickMachine()
@@ -739,15 +753,12 @@ export default function App() {
           ['Endpoint', info.endpoint_url],
         ]
         return (
-          <div ref={cardRef} className={`machine-card ${hover.pinned ? 'pinned' : ''}`}>
+          <div ref={cardRef} className={`machine-card ${hover.pinned ? 'pinned' : ''}`} onDoubleClick={() => { if (focusRef.current) { focusRef.current.enter(info.machine_id); setHover(null); } setFocusId(info.machine_id); }}>
             <div className="mc-head">
               <span className={`mc-chip ${meta.cls}`}>{meta.label}</span>
               <strong className="mc-name">{info.name}</strong>
               {hover.pinned && (
-                <>
-                  <button className="mc-close" onClick={closeCard}>×</button>
-                  <button className="mc-hist" onClick={() => { setHistoryMachine(info); setHistoryOpen(true); closeCard(); }}>History</button>
-                </>
+                <button className="mc-close" onClick={closeCard}>×</button>
               )}
             </div>
             {info.error_code && <div className="mc-error">{info.error_code}</div>}
