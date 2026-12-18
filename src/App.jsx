@@ -1,0 +1,886 @@
+import React, { useEffect, useRef, useState } from 'react'
+import {
+  Engine,
+  Scene,
+  ArcRotateCamera,
+  Vector3,
+  Color3,
+  Color4,
+  Plane,
+  Matrix,
+  Animation,
+  PointerEventTypes,
+  HemisphericLight,
+  DirectionalLight,
+  ShadowGenerator,
+  DefaultRenderingPipeline,
+  GlowLayer,
+} from '@babylonjs/core'
+import { Chart, registerables } from 'chart.js'
+Chart.register(...registerables)
+import { subscribeShopfloorStream } from './services/shopfloorStream'
+import { loadLayout, saveMachinePosition, resetLayout } from './services/layoutStorage'
+import { buildEnvironment, GRID_CELL } from './scene/buildEnvironment'
+import { loadMachineVisual } from './scene/machineShapes'
+import { buildConnectorBox } from './scene/buildConnectorBox'
+import { setMachineStatus, drawMachineScreen, setScreenHover, tickMachine } from './scene/buildMachine'
+import { normalizeMachine, STATUS_META, ITEM_STATE_META, OP_MODE_META, formatSince } from './services/machineInfo'
+import { createFocusController } from './scene/focusMode'
+import { drawFloorVein } from './scene/buildVeins'
+import { createTileHighlight } from './scene/tileHighlight'
+import {
+  FOOTPRINT, BOX_FOOTPRINT, cellToWorld, worldToCell, cellsOf, isAreaFree, findFreeCell,
+} from './scene/layoutGrid'
+import './App.css'
+
+const FLOOR_Y = 0.02      // Maschinen stehen auf dem Boden
+const LIFT = 0.35         // so weit wird eine Maschine beim Ziehen angehoben
+const BOX_ROW = -3        // Connector-Boxen hinten
+const BOX_STEP_COLS = 8   // Abstand zwischen Boxen (in Zellen)
+const PER_ROW = 4         // Maschinen pro Reihe und Box
+
+// Maschinen-ID aus einem (Kind-)Mesh ermitteln (rootMesh.metadata.machineId)
+function machineIdOf(node) {
+  while (node) {
+    if (node.metadata?.machineId) return node.metadata.machineId
+    node = node.parent
+  }
+  return null
+}
+
+// Live-Daten (Status, Fehlercode, Name …) auf Signalturm und Pult-Display anwenden
+function applyMachineInfo(mesh, raw) {
+  const info = normalizeMachine(raw)
+  setMachineStatus(mesh, info.status)
+  drawMachineScreen(mesh, {
+    name: info.name,
+    status: info.status,
+    error_code: info.error_code,
+    manufacturer: info.manufacturer,
+    model: info.model,
+    machinery_item_state: info.machinery_item_state,
+    machinery_operation_mode: info.machinery_operation_mode,
+    temperature: info.temperature,
+    parts_produced: info.parts_produced,
+  })
+}
+
+// Boden-Ader neu zeichnen (nach Spawn und nach jedem Verschieben)
+function redrawVein(scene, items, id) {
+  const item = items.machines[id]
+  if (!item) return
+  items.veins[id]?.dispose()
+  const w = cellToWorld(item.col, item.row)
+  items.veins[id] = drawFloorVein(
+    scene, id,
+    new Vector3(item.box.x, 0, item.box.z),
+    new Vector3(w.x, 0, w.z),
+    item.localIdx
+  )
+}
+
+export default function App() {
+    const canvasRef = useRef(null)
+  const streamRef = useRef(null)
+  const [streamStatus, setStreamStatus] = useState('disconnected')
+  const [streamReady, setStreamReady] = useState(false)
+  const [machines, setMachines] = useState([])
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyMachine, setHistoryMachine] = useState(null)
+  const [historyData, setHistoryData] = useState(null)
+  const [hudOpen, setHudOpen] = useState(true)
+  const [hudData, setHudData] = useState(null)
+  const [hudStatusHistory, setHudStatusHistory] = useState([])
+  const [historyStatusHistory, setHistoryStatusHistory] = useState([])
+  const [layoutMode, setLayoutMode] = useState(false)
+  const [savedToast, setSavedToast] = useState(false)
+  const [focusId, setFocusId] = useState(null) // Leitstand-Modus (Kamerafahrt zum Bedienpult)
+  const [hover, setHover] = useState(null) // { id, pinned } — Info-Karte am Bedienpult
+
+  const sceneRef = useRef(null)
+  const shadowRef = useRef(null)
+  const highlightRef = useRef(null)
+  const cancelDragRef = useRef(null)
+  const layoutModeRef = useRef(false)
+  const hoverRef = useRef(null)
+  const focusRef = useRef(null)
+  const cardRef = useRef(null)
+  const lastHighlightRef = useRef(null)
+  const machinesRef = useRef([])
+  machinesRef.current = machines
+  // machines[id] = { mesh, col, row, box, localIdx } · boxes[id] = { mesh, x, z, col, row }
+  const renderedItemsRef = useRef({ machines: {}, boxes: {}, veins: {} })
+
+  // Layout-Modus-Flag für die Szene; beim Ausschalten Drag abbrechen und Highlight ausblenden
+  useEffect(() => {
+    layoutModeRef.current = layoutMode
+    if (layoutMode) { hoverRef.current = null; setHover(null); focusRef.current?.exit() }
+    if (!layoutMode) {
+      cancelDragRef.current?.()
+      highlightRef.current?.hide()
+      if (canvasRef.current) canvasRef.current.style.cursor = ''
+    }
+  }, [layoutMode])
+
+  // Holo-Display im Leitstand mit neuen Live-Daten aktualisieren
+  useEffect(() => { focusRef.current?.refresh() }, [machines])
+
+  // Pult-Display heller, solange die Karte zu dieser Maschine offen ist
+  useEffect(() => {
+    const items = renderedItemsRef.current.machines
+    const prev = lastHighlightRef.current
+    if (prev && prev !== hover?.id && items[prev]?.mesh) setScreenHover(items[prev].mesh, false)
+    if (hover?.id && items[hover.id]?.mesh) setScreenHover(items[hover.id].mesh, true)
+    lastHighlightRef.current = hover?.id ?? null
+  }, [hover])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const engine = new Engine(canvas, true)
+    const scene = new Scene(engine)
+    sceneRef.current = scene
+
+    scene.clearColor = new Color3(0.015, 0.017, 0.022)
+
+    // Blick von vorne links auf die Maschinenfronten (+z), wie im Mockup
+    const camera = new ArcRotateCamera('camera', (3 * Math.PI) / 4, Math.PI / 3.8, 48, new Vector3(0, 0, 2), scene)
+    camera.attachControl(canvas, true)
+    camera.lowerRadiusLimit = 8
+    camera.upperRadiusLimit = 90
+    camera.upperBetaLimit = Math.PI / 2 - 0.08
+    camera.wheelDeltaPercentage = 0.01
+    camera.panningSensibility = 60
+    camera.minZ = 0.5
+    camera.maxZ = 400
+
+    const hemiLight = new HemisphericLight('hemi', new Vector3(0, 1, 0), scene)
+    hemiLight.intensity = 0.5
+    hemiLight.diffuse = new Color3(0.6, 0.7, 0.85)
+    hemiLight.groundColor = new Color3(0.08, 0.1, 0.14)
+
+    const dirLight = new DirectionalLight('dir', new Vector3(0.45, -1, -0.55), scene)
+    dirLight.position = new Vector3(-20, 45, 25)
+    dirLight.diffuse = new Color3(0.95, 0.97, 1.0)
+    dirLight.intensity = 1.5
+
+    const shadowGenerator = new ShadowGenerator(2048, dirLight)
+    shadowGenerator.useBlurExponentialShadowMap = true
+    shadowGenerator.blurKernel = 16
+    shadowRef.current = shadowGenerator
+
+    const glowLayer = new GlowLayer('glow', scene)
+    glowLayer.intensity = 0.55
+
+    const pipeline = new DefaultRenderingPipeline('pipeline', true, scene, [camera])
+    pipeline.bloomEnabled = true
+    pipeline.bloomThreshold = 0.7
+    pipeline.bloomWeight = 0.3
+    pipeline.imageProcessing.contrast = 1.2
+    pipeline.imageProcessing.exposure = 1.05
+    pipeline.imageProcessing.vignetteEnabled = true
+    pipeline.imageProcessing.vignetteWeight = 0.8
+    pipeline.imageProcessing.vignetteColor = new Color4(0, 0, 0, 1)
+    pipeline.fxaaEnabled = true
+
+    buildEnvironment(scene, shadowGenerator)
+
+    // ---------------- Layout-Modus: Drag & Drop mit Snapping ----------------
+    const highlight = createTileHighlight(scene, GRID_CELL, FOOTPRINT.length)
+    highlight.meshes.forEach((m) => glowLayer.addExcludedMesh(m))
+    highlightRef.current = highlight
+
+    const groundPlane = Plane.FromPositionAndNormal(Vector3.Zero(), Vector3.Up())
+    const groundPoint = () => {
+      const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, Matrix.Identity(), camera)
+      const dist = ray.intersectsPlane(groundPlane)
+      return dist == null ? null : ray.origin.add(ray.direction.scale(dist))
+    }
+    const pickMachineId = () => {
+      const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && machineIdOf(m) !== null)
+      return pick?.hit ? machineIdOf(pick.pickedMesh) : null
+    }
+
+    let drag = null // { id, startCol, startRow, offX, offZ, col, row, ok }
+
+    const endDrag = (commit) => {
+      if (!drag) return
+      const d = drag
+      drag = null
+      highlight.hide()
+      canvas.style.cursor = ''
+
+      const items = renderedItemsRef.current
+      const item = items.machines[d.id]
+      if (!item?.mesh) return
+
+      const target = commit && d.ok ? { col: d.col, row: d.row } : { col: d.startCol, row: d.startRow }
+      const moved = target.col !== d.startCol || target.row !== d.startRow
+      item.col = target.col
+      item.row = target.row
+
+      // Einrasten (kurze Animation von der angehobenen Position zur Zellmitte)
+      const w = cellToWorld(target.col, target.row)
+      Animation.CreateAndStartAnimation(
+        'snap', item.mesh, 'position', 60, 8,
+        item.mesh.position.clone(), new Vector3(w.x, FLOOR_Y, w.z),
+        Animation.ANIMATIONLOOPMODE_CONSTANT
+      )
+      redrawVein(scene, items, d.id)
+
+      if (moved) {
+        saveMachinePosition(d.id, target.col, target.row)
+        setSavedToast(true)
+        setTimeout(() => setSavedToast(false), 1500)
+      }
+    }
+    cancelDragRef.current = () => endDrag(false)
+
+    // Pre-Observable: läuft VOR der Kamera-Steuerung. Mit skipOnPointerObservable
+    // bekommt die Kamera Klick/Drag auf einer Maschine nicht mit (kein Mitdrehen).
+    // --- Inspect-Modus (Layout-Modus aus): Hover über eine Maschine zeigt die Detail-Karte, Klick fixiert sie ---
+    const focusCtl = createFocusController({
+      scene, camera, glowLayer,
+      getItems: () => renderedItemsRef.current,
+      getInfo: (id) => {
+        const raw = machinesRef.current.find((m) => m.machine_id === id)
+        if (!raw) return null
+        const info = normalizeMachine(raw)
+        return { ...info, since: formatSince(info.status_at) }
+      },
+      onChange: (id) => setFocusId(id),
+    })
+    focusRef.current = focusCtl
+
+    // Maschine (und getroffenes Teil) unter dem Cursor; ein Körper davor verdeckt dahinterliegende
+    const pickMachine = () => {
+      const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && machineIdOf(m) !== null)
+      return pick?.hit ? { id: machineIdOf(pick.pickedMesh), part: pick.pickedMesh.name } : null
+    }
+    const pickHotspotId = () => pickMachine()?.id ?? null
+    const setHoverTarget = (id) => {
+      const cur = hoverRef.current
+      if (focusCtl.isActive() || cur?.pinned || (cur?.id ?? null) === id) return
+      hoverRef.current = id ? { id, pinned: false } : null
+      setHover(hoverRef.current)
+    }
+
+    scene.onPointerObservable.add((info) => {
+      if (info.type !== PointerEventTypes.POINTERTAP || layoutModeRef.current) return // TAP = Klick ohne Drag
+      if (focusCtl.isActive()) { focusCtl.exit(); return } // Klick irgendwo → Leitstand verlassen
+      const hit = pickMachine()
+      if (hit && /-(panel|screen|keys)$/.test(hit.part)) {
+        // Klick aufs Bedienpult → Leitstand betreten
+        hoverRef.current = null
+        setHover(null)
+        focusCtl.enter(hit.id)
+      } else if (hit) {
+        hoverRef.current = { id: hit.id, pinned: true }
+        setHover(hoverRef.current)
+      } else if (hoverRef.current?.pinned) {
+        hoverRef.current = null
+        setHover(null)
+      }
+    })
+    canvas.addEventListener('pointerleave', () => setHoverTarget(null))
+
+    scene.onPrePointerObservable.add((info) => {
+      if (!layoutModeRef.current) {
+        if (info.type === PointerEventTypes.POINTERMOVE) {
+          const id = pickHotspotId()
+          setHoverTarget(id)
+          canvas.style.cursor = id ? 'pointer' : ''
+        }
+        return
+      }
+      const items = renderedItemsRef.current
+
+      if (info.type === PointerEventTypes.POINTERDOWN) {
+        if (info.event.button !== 0) return
+        const id = pickMachineId()
+        const item = id && items.machines[id]
+        if (!item?.mesh) return
+        const gp = groundPoint()
+        if (!gp) return
+
+        scene.stopAnimation(item.mesh)
+        drag = {
+          id, startCol: item.col, startRow: item.row,
+          offX: item.mesh.position.x - gp.x, offZ: item.mesh.position.z - gp.z,
+          col: item.col, row: item.row, ok: true,
+        }
+        item.mesh.position.y = FLOOR_Y + LIFT
+        highlight.show(cellsOf(item.col, item.row, FOOTPRINT), true)
+        canvas.style.cursor = 'grabbing'
+        info.skipOnPointerObservable = true
+        return
+      }
+
+      if (info.type === PointerEventTypes.POINTERMOVE) {
+        if (!drag) {
+          // Hover: Kachel zeigen, auf der die Maschine gerade steht bzw. beim Loslassen einrastet
+          const id = pickMachineId()
+          const item = id && items.machines[id]
+          if (item) {
+            highlight.show(cellsOf(item.col, item.row, FOOTPRINT), true)
+            canvas.style.cursor = 'grab'
+          } else {
+            highlight.hide()
+            canvas.style.cursor = ''
+          }
+          return
+        }
+
+        info.skipOnPointerObservable = true
+        const item = items.machines[drag.id]
+        const gp = groundPoint()
+        if (!item?.mesh || !gp) return
+        const x = gp.x + drag.offX
+        const z = gp.z + drag.offZ
+        item.mesh.position.set(x, FLOOR_Y + LIFT, z)
+
+        // Ziel-Zelle live berechnen: Cyan = frei, Rot = belegt/außerhalb
+        const { col, row } = worldToCell(x, z)
+        const ok = isAreaFree(items, col, row, FOOTPRINT, drag.id)
+        drag.col = col
+        drag.row = row
+        drag.ok = ok
+        highlight.show(cellsOf(col, row, FOOTPRINT), ok)
+        return
+      }
+
+      if (info.type === PointerEventTypes.POINTERUP && drag) {
+        info.skipOnPointerObservable = true
+        endDrag(true)
+      }
+    })
+
+    const handleKeyDown = (e) => {
+      if (e.key !== 'Escape') return
+      endDrag(false)
+      focusCtl.exit()
+      if (hoverRef.current) { hoverRef.current = null; setHover(null) }
+    }
+    const handlePointerUp = () => { if (drag) endDrag(true) } // Loslassen außerhalb des Canvas
+    window.addEventListener('keydown', handleKeyDown)
+    window.addEventListener('pointerup', handlePointerUp)
+
+    scene.onBeforeRenderObservable.add(() => {
+      const t = performance.now() / 1000
+      focusCtl.tick(engine.getDeltaTime() / 1000, t)
+      const items = renderedItemsRef.current
+      Object.values(items.machines).forEach((it) => it.mesh && tickMachine(it.mesh, t))
+
+      const h = hoverRef.current
+      const el = cardRef.current
+      if (!h || !el) return
+      const anchor = items.machines[h.id]?.anchor
+      if (!anchor) return
+      const pos = anchor.getAbsolutePosition().add(new Vector3(0, 0.7, 0))
+      const rw = engine.getRenderWidth(), rh = engine.getRenderHeight()
+      const p = Vector3.Project(pos, Matrix.Identity(), scene.getTransformMatrix(), camera.viewport.toGlobal(rw, rh))
+      const x = (p.x * canvas.clientWidth) / rw
+      const y = (p.y * canvas.clientHeight) / rh
+      el.style.transform = `translate(${x}px, ${y}px) translate(-50%, -100%)`
+      el.style.opacity = p.z > 0 && p.z < 1 ? '1' : '0'
+    })
+
+    engine.runRenderLoop(() => scene.render())
+    const handleResize = () => engine.resize()
+    window.addEventListener('resize', handleResize)
+
+    const stream = subscribeShopfloorStream(
+      'schwarzwald-metallwaren',
+      (incomingMachines) => {
+        setMachines((prev) => {
+          const byId = Object.fromEntries(prev.map((m) => [m.machine_id, m]))
+          incomingMachines.forEach((m) => {
+            if (m.machine_id) byId[m.machine_id] = { ...byId[m.machine_id], ...m }
+          })
+          return Object.values(byId)
+        })
+      },
+      (status) => setStreamStatus(status)
+    )
+    streamRef.current = stream
+    setStreamReady(true)
+
+    return () => {
+      stream.close()
+      window.removeEventListener('resize', handleResize)
+      window.removeEventListener('keydown', handleKeyDown)
+      window.removeEventListener('pointerup', handlePointerUp)
+      focusCtl.dispose()
+      engine.dispose()
+      focusRef.current = null
+      sceneRef.current = null
+      shadowRef.current = null
+      highlightRef.current = null
+      cancelDragRef.current = null
+      renderedItemsRef.current = { machines: {}, boxes: {}, veins: {} }
+    }
+  }, [])
+
+  // Boxen und Maschinen auf Gitterzellen platzieren (gespeicherte Positionen haben Vorrang)
+  useEffect(() => {
+    const scene = sceneRef.current
+    if (!scene || machines.length === 0) return
+    const items = renderedItemsRef.current
+    const savedLayout = loadLayout()
+
+    // 1. Boxen hinten, mittig um Spalte 0
+    const uniqueBoxes = [...new Set(machines.map((m) => m.box_id).filter(Boolean))]
+    uniqueBoxes.forEach((boxId, boxIdx) => {
+      if (items.boxes[boxId]) return
+      const want = { col: Math.round((boxIdx - (uniqueBoxes.length - 1) / 2) * BOX_STEP_COLS), row: BOX_ROW }
+      const cell = findFreeCell(items, want.col, want.row, BOX_FOOTPRINT) || want
+      const w = cellToWorld(cell.col, cell.row)
+      const mesh = buildConnectorBox(scene, boxId, w.x, w.z)
+      items.boxes[boxId] = { mesh, x: w.x, z: w.z, col: cell.col, row: cell.row }
+    })
+
+    // 2. Maschinen: Standardplatz im 2-Zellen-Raster unter der Box, sonst gespeicherte Zelle
+    machines.forEach((m) => {
+      const id = m.machine_id
+      const existing = items.machines[id]
+      if (existing) {
+        if (existing.mesh) applyMachineInfo(existing.mesh, m) // Live-Update: Status, Display, Signalturm
+        return
+      }
+
+      const fallbackBox = { x: 0, z: BOX_ROW * GRID_CELL, col: 0, row: BOX_ROW }
+      const box = items.boxes[m.box_id] || fallbackBox
+      const siblings = machines.filter((x) => x.box_id === m.box_id)
+      const localIdx = Math.max(0, siblings.findIndex((x) => x.machine_id === id))
+      const perRow = Math.min(siblings.length, PER_ROW)
+      const defCol = box.col + Math.round(((localIdx % PER_ROW) - (perRow - 1) / 2) * 2)
+      const defRow = box.row + 2 + Math.floor(localIdx / PER_ROW) * 2
+
+      const saved = savedLayout[id]
+      const want = saved ? { col: saved.col, row: saved.row } : { col: defCol, row: defRow }
+      const cell = findFreeCell(items, want.col, want.row, FOOTPRINT) || want
+
+      // Eintrag sofort anlegen: reserviert die Zelle und verhindert Doppel-Spawn während des Ladens
+      const item = { mesh: null, col: cell.col, row: cell.row, box, localIdx }
+      items.machines[id] = item
+
+      loadMachineVisual(scene, id, normalizeMachine(m).status).then(({ rootMesh }) => {
+        if (sceneRef.current !== scene) { rootMesh.dispose(); return }
+        rootMesh.metadata = { ...rootMesh.metadata, machineId: id }
+        rootMesh.getChildMeshes().forEach((c) => {
+          c.isPickable = true // für Hover/Drag im Layout-Modus
+          shadowRef.current?.addShadowCaster(c)
+        })
+        const w = cellToWorld(item.col, item.row)
+        rootMesh.position.set(w.x, FLOOR_Y, w.z)
+        item.mesh = rootMesh
+        item.anchor = rootMesh.getChildMeshes().find((c) => c.name.endsWith('-beacon'))
+        applyMachineInfo(rootMesh, machinesRef.current.find((x) => x.machine_id === id) || m)
+        redrawVein(scene, items, id)
+      })
+    })
+  }, [machines])
+
+  // History-Daten laden + Chart.js rendern wenn History-Panel geöffnet wird
+  const chartRefs = useRef({ temp: null, parts: null, itemstate: null, opmode: null })
+  const hudChartRefs = useRef({ temp: null, parts: null, itemstate: null, opmode: null })
+  useEffect(() => {
+    if (!historyOpen || !historyMachine || !streamRef.current) return
+    let cancelled = false
+    ;(async () => {
+      const data = await streamRef.current.fetchTelemetryHistory(historyMachine.machine_id, 100)
+      if (!cancelled) setHistoryData(data)
+      const sData = await streamRef.current.fetchStatusHistory(historyMachine.machine_id, 100)
+      if (!cancelled) {
+        setHistoryStatusHistory(sData.history ? [...sData.history].sort((a, b) => new Date(a.time) - new Date(b.time)) : [])
+      }
+    })()
+    return () => { cancelled = true }
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [historyOpen, historyMachine])
+
+  // HUD-Daten laden wenn Fokus-Modus aktiv und HUD eingeblendet
+  const hudDataFetchRef = useRef({ cancelled: false })
+  useEffect(() => {
+    if (!focusId || !hudOpen || !streamReady) { setHudData(null); return }
+    const m = machinesRef.current.find((x) => x.machine_id === focusId)
+    if (!m) { setHudData(null); return }
+    hudDataFetchRef.current.cancelled = false
+    ;(async () => {
+      const data = await streamRef.current.fetchTelemetryHistory(m.machine_id, 60)
+      if (!hudDataFetchRef.current.cancelled) setHudData(data)
+    })()
+    return () => { hudDataFetchRef.current.cancelled = true }
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId, hudOpen, streamReady])
+
+  useEffect(() => {
+    if (!historyData || !historyMachine) return
+    const ctxTemp = document.getElementById('history-temp-chart')
+    const ctxParts = document.getElementById('history-parts-chart')
+    const ctxItemState = document.getElementById('history-itemstate-chart')
+    const ctxOpMode = document.getElementById('history-opmode-chart')
+    if (!ctxTemp || !ctxParts || !ctxItemState || !ctxOpMode) return
+
+    // Alte Charts zerstören
+    Object.values(chartRefs.current).forEach((c) => c?.destroy())
+    chartRefs.current.temp = null
+    chartRefs.current.parts = null
+    chartRefs.current.itemstate = null
+    chartRefs.current.opmode = null
+
+    const points = historyData.history.slice().reverse()
+    const labels = points.map((p) => p.time)
+    const temps = points.map((p) => p.temperature)
+    const parts = points.map((p) => p.parts_produced)
+
+    chartRefs.current.temp = new Chart(ctxTemp.getContext('2d'), {
+      type: 'line',
+      data: { labels, datasets: [{ label: 'Temperatur (°C)', data: temps, borderColor: '#00e5ff', backgroundColor: '#00e5ff22', borderWidth: 2, pointRadius: 0, fill: true, tension: 0.4 }] },
+      options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, scales: { x: { ticks: { color: '#6b8a94', font: { size: 9 }, maxTicksLimit: 6 }, grid: { color: '#1a2634' } }, y: { ticks: { color: '#6b8a94', font: { size: 9 } }, grid: { color: '#1a2634' }, title: { display: true, text: 'Temperatur (°C)', color: '#a1aab8', font: { size: 10 } } } }, plugins: { legend: { labels: { color: '#e6f9ff', font: { size: 11 } } } } },
+    })
+    chartRefs.current.parts = new Chart(ctxParts.getContext('2d'), {
+      type: 'line',
+      data: { labels, datasets: [{ label: 'Teile produziert', data: parts, borderColor: '#b7e08a', backgroundColor: '#b7e08a22', borderWidth: 2, pointRadius: 0, fill: true, tension: 0.4 }] },
+      options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, scales: { x: { ticks: { color: '#6b8a94', font: { size: 9 }, maxTicksLimit: 6 }, grid: { color: '#1a2634' } }, y: { ticks: { color: '#6b8a94', font: { size: 9 } }, grid: { color: '#1a2634' }, title: { display: true, text: 'Teile', color: '#a1aab8', font: { size: 10 } } } }, plugins: { legend: { labels: { color: '#e6f9ff', font: { size: 11 } } } } },
+    })
+
+    // ItemState Donut (Backend-Verteilung mit Fallback aus Historie)
+    let isDist = historyData.item_state_distribution || {}
+    if (Object.keys(isDist).length === 0 && historyData.history) {
+      isDist = {}
+      historyData.history.forEach((e) => {
+        if (e.machinery_item_state !== null && e.machinery_item_state !== undefined) {
+          isDist[e.machinery_item_state] = (isDist[e.machinery_item_state] || 0) + 1
+        }
+      })
+    }
+    if (Object.keys(isDist).length === 0) { isDist = { '-': 1 } }
+    try {
+      chartRefs.current.itemstate = new Chart(ctxItemState.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: Object.keys(isDist).map((l) => l === '-' ? '–' : l.charAt(0).toUpperCase() + l.slice(1)),
+          datasets: [{ data: Object.values(isDist), backgroundColor: Object.keys(isDist).map((l) => l === '-' ? '#556' : ITEM_STATE_META[l]?.cls === 'ok' ? '#00e5ff' : ITEM_STATE_META[l]?.cls === 'warning' ? '#d29922' : '#f85149'), borderWidth: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, cutout: '70%', plugins: { legend: { position: 'bottom', labels: { color: '#6b8a94', font: { size: 9 }, padding: 12 } } } },
+      })
+    } catch (err) {
+      console.error('ItemState-Chart-Fehler:', err)
+    }
+
+    // OpMode Donut (Backend-Verteilung mit Fallback aus Historie)
+    let omDist = historyData.op_mode_distribution || {}
+    if (Object.keys(omDist).length === 0 && historyData.history) {
+      omDist = {}
+      historyData.history.forEach((e) => {
+        if (e.machinery_operation_mode !== null && e.machinery_operation_mode !== undefined) {
+          omDist[e.machinery_operation_mode] = (omDist[e.machinery_operation_mode] || 0) + 1
+        }
+      })
+    }
+    if (Object.keys(omDist).length === 0) { omDist = { '-': 1 } }
+    try {
+      chartRefs.current.opmode = new Chart(ctxOpMode.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: Object.keys(omDist).map((l) => l === '-' ? '–' : l.charAt(0).toUpperCase() + l.slice(1)),
+          datasets: [{ data: Object.values(omDist), backgroundColor: Object.keys(omDist).map((l) => l === '-' ? '#556' : OP_MODE_META[l]?.cls === 'ok' ? '#00e5ff' : OP_MODE_META[l]?.cls === 'warning' ? '#d29922' : '#556'), borderWidth: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, cutout: '70%', plugins: { legend: { position: 'bottom', labels: { color: '#6b8a94', font: { size: 9 }, padding: 12 } } } },
+      })
+    } catch (err) {
+      console.error('OpMode-Chart-Fehler:', err)
+    }
+
+    return () => {
+      Object.values(chartRefs.current).forEach((c) => c?.destroy())
+      chartRefs.current.temp = null
+      chartRefs.current.parts = null
+      chartRefs.current.itemstate = null
+      chartRefs.current.opmode = null
+    }
+  }, [historyData, historyMachine])
+
+  // HUD-Charts rendern (kompakt, unten am Bildschirmrand)
+  useEffect(() => {
+    if (!hudOpen || !hudData || !focusId) return
+    const ctxItemState = document.getElementById('hud-itemstate-chart')
+    const ctxOpMode = document.getElementById('hud-opmode-chart')
+    if (!ctxItemState || !ctxOpMode) return
+
+    Object.values(hudChartRefs.current).forEach((c) => c?.destroy())
+    hudChartRefs.current.itemstate = null
+    hudChartRefs.current.opmode = null
+
+    const isDist = hudData.item_state_distribution || {}
+    if (Object.keys(isDist).length === 0 && hudData.history) {
+      const computed = {}
+      hudData.history.forEach((e) => {
+        if (e.machinery_item_state !== null && e.machinery_item_state !== undefined) {
+          computed[e.machinery_item_state] = (computed[e.machinery_item_state] || 0) + 1
+        }
+      })
+      if (Object.keys(computed).length > 0) Object.assign(isDist, computed)
+    }
+    if (Object.keys(isDist).length === 0) { isDist = { '-': 1 } }
+    try {
+      hudChartRefs.current.itemstate = new Chart(ctxItemState.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: Object.keys(isDist).map((l) => l.charAt(0).toUpperCase() + l.slice(1)),
+          datasets: [{ data: Object.values(isDist), backgroundColor: Object.keys(isDist).map((l) => l === '-' ? '#556' : ITEM_STATE_META[l]?.cls === 'ok' ? '#00e5ff' : ITEM_STATE_META[l]?.cls === 'warning' ? '#d29922' : '#f85149'), borderWidth: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, cutout: '80%', plugins: { legend: { display: false }, tooltip: { enabled: false } } },
+      })
+    } catch (err) {
+      console.error('HUD-ItemState-Chart-Fehler:', err)
+    }
+
+    const omDist = hudData.op_mode_distribution || {}
+    if (Object.keys(omDist).length === 0 && hudData.history) {
+      const computed = {}
+      hudData.history.forEach((e) => {
+        if (e.machinery_operation_mode !== null && e.machinery_operation_mode !== undefined) {
+          computed[e.machinery_operation_mode] = (computed[e.machinery_operation_mode] || 0) + 1
+        }
+      })
+      if (Object.keys(computed).length > 0) Object.assign(omDist, computed)
+    }
+    if (Object.keys(omDist).length === 0) { omDist = { '-': 1 } }
+    try {
+      hudChartRefs.current.opmode = new Chart(ctxOpMode.getContext('2d'), {
+        type: 'doughnut',
+        data: {
+          labels: Object.keys(omDist).map((l) => l.charAt(0).toUpperCase() + l.slice(1)),
+          datasets: [{ data: Object.values(omDist), backgroundColor: Object.keys(omDist).map((l) => l === '-' ? '#556' : OP_MODE_META[l]?.cls === 'ok' ? '#00e5ff' : OP_MODE_META[l]?.cls === 'warning' ? '#d29922' : '#556'), borderWidth: 0 }] },
+        options: { responsive: true, maintainAspectRatio: false, animation: { duration: 0 }, cutout: '80%', plugins: { legend: { display: false }, tooltip: { enabled: false } } },
+      })
+    } catch (err) {
+      console.error('HUD-OpMode-Chart-Fehler:', err)
+    }
+
+    return () => {
+      Object.values(hudChartRefs.current).forEach((c) => c?.destroy())
+      hudChartRefs.current.itemstate = null
+      hudChartRefs.current.opmode = null
+    }
+  }, [hudOpen, hudData, focusId])
+
+  // Status-Historie laden für Status-Bar
+  useEffect(() => {
+    if (!hudOpen || !focusId) return
+    let cancelled = false
+    ;(async () => {
+      try {
+        if (!streamRef.current) {
+          console.warn('[Status History] Stream nicht bereit, Warte…')
+          return
+        }
+        const m = machinesRef.current.find((x) => x.machine_id === focusId)
+        if (!m) {
+          console.warn('[Status History] Maschine nicht gefunden:', focusId)
+          return
+        }
+        const data = await streamRef.current.fetchStatusHistory(m.machine_id, 60)
+        if (!cancelled) {
+          const history = data.history || []
+          setHudStatusHistory([...history].sort((a, b) => new Date(a.time) - new Date(b.time)))
+        }
+      } catch (e) {
+        console.error('[Status History] Fehler:', e)
+        if (!cancelled) setHudStatusHistory([])
+      }
+    })()
+    return () => { cancelled = true }
+
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusId, hudOpen, streamReady])
+
+  const handleReset = () => {
+    resetLayout()
+    window.location.reload()
+  }
+
+  return (
+    <div className="app-container">
+      <canvas ref={canvasRef} className="render-canvas" />
+
+      <div className="toolbar-top">
+        <button
+          onClick={() => setLayoutMode((v) => !v)}
+          className={`layout-btn ${layoutMode ? 'active' : ''}`}
+        >
+          {layoutMode ? '✓ Layout-Modus aktiv' : '✏️ Layout bearbeiten'}
+        </button>
+        {layoutMode && (
+          <>
+            <span className="layout-hint">Maschine ziehen zum Verschieben · Esc = abbrechen</span>
+            <button onClick={handleReset} className="layout-btn">↺ Zurücksetzen</button>
+          </>
+        )}
+      </div>
+
+      {hover && (() => {
+        const raw = machines.find((m) => m.machine_id === hover.id)
+        if (!raw) return null
+        const info = normalizeMachine(raw)
+        const meta = STATUS_META[info.status]
+        const closeCard = () => { hoverRef.current = null; setHover(null) }
+        const rows = [
+          ['Typ', info.machine_type],
+          ['Hersteller', info.manufacturer],
+          ['Modell', info.model],
+          ['Seriennr.', info.serial_number],
+          ['Box', info.box],
+          ['Zustand (ItemState)', info.machinery_item_state ?? '—'],
+          ['Betriebsart (OpMode)', info.machinery_operation_mode ?? '—'],
+          ['Temperatur', info.temperature !== undefined ? `${info.temperature.toFixed(1)} °C` : '—'],
+          ['Teile', info.parts_produced !== undefined ? info.parts_produced.toLocaleString('de-DE') : '—'],
+          ['Status seit', formatSince(info.status_at)],
+          ['Endpoint', info.endpoint_url],
+        ]
+        return (
+          <div ref={cardRef} className={`machine-card ${hover.pinned ? 'pinned' : ''}`}>
+            <div className="mc-head">
+              <span className={`mc-chip ${meta.cls}`}>{meta.label}</span>
+              <strong className="mc-name">{info.name}</strong>
+              {hover.pinned && (
+                <>
+                  <button className="mc-close" onClick={closeCard}>×</button>
+                  <button className="mc-hist" onClick={() => { setHistoryMachine(info); setHistoryOpen(true); closeCard(); }}>History</button>
+                </>
+              )}
+            </div>
+            {info.error_code && <div className="mc-error">{info.error_code}</div>}
+            <div className="mc-rows">
+              {rows.map(([k, v]) => (
+                <div className="mc-row" key={k}><span>{k}</span><span>{v ?? '—'}</span></div>
+              ))}
+            </div>
+            {!hover.pinned && <div className="mc-hint">Pult klicken: Leitstand · Maschine klicken: fixieren</div>}
+          </div>
+        )
+      })()}
+
+      {focusId && (
+        <div className="focus-hint">
+          Leitstand · {hudOpen ? 'HUD ein' : 'HUD aus'} · Klick oder Esc zum Verlassen
+          <button className="hud-toggle" onClick={() => setHudOpen((v) => !v)}>{hudOpen ? '✕' : '⊞'}</button>
+        </div>
+      )}
+
+      {savedToast && <div className="toast-saved">✓ Position gespeichert</div>}
+
+      <div className="stream-badge">
+        <span className={`dot ${streamStatus === 'connected' ? 'ok' : ''}`} />
+        Status: {streamStatus} | Live-Maschinen: {machines.length}
+      </div>
+
+      {/* History Panel (wie shopfloor-stream-poc) */}
+      {historyOpen && historyMachine && (
+        <div className="history-modal" onClick={(e) => { if (e.target === e.currentTarget) setHistoryOpen(false) }}>
+          <div className="history-panel">
+            <div className="history-header">
+              <span className="history-title">Telemetrie-Historie — {historyMachine.name}</span>
+              <button className="history-close" onClick={() => setHistoryOpen(false)}>&times;</button>
+            </div>
+            <div className="history-content">
+              <div className="history-stats" id="history-stats">
+                {historyData && (
+                  <>
+                    <div className="history-stat">
+                      <div className="history-stat-label">Letzte Temp.</div>
+                      <div className="history-stat-value">{historyData.history[0]?.temperature !== undefined ? historyData.history[0].temperature.toFixed(1) + ' °C' : '—'}</div>
+                    </div>
+                    <div className="history-stat">
+                      <div className="history-stat-label">Messungen</div>
+                      <div className="history-stat-value">{historyData.history.length}</div>
+                    </div>
+                    <div className="history-stat">
+                      <div className="history-stat-label">ItemState</div>
+                      <div className="history-stat-value">{historyMachine.machinery_item_state ?? '—'}</div>
+                    </div>
+                    <div className="history-stat">
+                      <div className="history-stat-label">OpMode</div>
+                      <div className="history-stat-value">{historyMachine.machinery_operation_mode ?? '—'}</div>
+                    </div>
+                  </>
+                )}
+              </div>
+              {historyData && (
+                <>
+                  {/* Status-Historie Bar (wie shopfloor-stream-poc) */}
+                  <div className="history-status-container">
+                    <div className="history-status-title" id="history-status-title">Status-Historie</div>
+                    <div id="history-status-chart" className="status-bar-container">
+                      {historyStatusHistory.length === 0 ? (
+                        <div style={{ color: '#6b8a94', fontSize: '11px', padding: '4px' }}>Keine Status-Daten</div>
+                      ) : (
+                        historyStatusHistory.map((entry, i) => {
+                          const st = entry.status || 'unknown'
+                          return (
+                            <button
+                              key={i}
+                              type="button"
+                              className={`status-segment status-${st}`}
+                              title={`${st.charAt(0).toUpperCase() + st.slice(1)} ${entry.time ? new Date(entry.time).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' }) : ''}${entry.error_code ? `, Code: ${entry.error_code}` : ''}`}
+                            />
+                          )
+                        })
+                      )}
+                    </div>
+                  </div>
+                  <div className="history-chart-container">
+                    <canvas id="history-temp-chart"></canvas>
+                  </div>
+                  <div className="history-chart-container small">
+                    <canvas id="history-parts-chart"></canvas>
+                  </div>
+                  <div className="history-chart-container small">
+                    <canvas id="history-itemstate-chart"></canvas>
+                  </div>
+                  <div className="history-chart-container small">
+                    <canvas id="history-opmode-chart"></canvas>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* HUD-Overlay (Fokus-Modus, kompakt unten) */}
+      {focusId && hudOpen && hudData && (
+        <div className="hud-overlay">
+          <div className="hud-title">{machines.find((m) => m.machine_id === focusId)?.name ?? focusId}</div>
+          <div className="hud-charts">
+            {/* Status-Historie als kompakte horizontale Bar */}
+            <div className="hud-status-bar">
+              <div className="hud-chart-label">Status-Historie</div>
+              <div className="hud-status-segments">
+                {hudStatusHistory.map((entry, i) => {
+                  const st = entry.status || 'unknown'
+                  const cls = ['ok','warning','error'].includes(st) ? st : 'unknown'
+                  return (
+                    <div
+                      key={i}
+                      className={`hud-status-segment hud-status-${cls}`}
+                      title={`${st.charAt(0).toUpperCase() + st.slice(1)} ${entry.time ? new Date(entry.time).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'}) : ''}`}
+                    />
+                  )
+                })}
+              </div>
+            </div>
+            <div className="hud-chart">
+              <canvas id="hud-itemstate-chart"></canvas>
+              <div className="hud-chart-label">ItemState</div>
+            </div>
+            <div className="hud-chart">
+              <canvas id="hud-opmode-chart"></canvas>
+              <div className="hud-chart-label">OpMode</div>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
