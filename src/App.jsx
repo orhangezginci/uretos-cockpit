@@ -39,6 +39,7 @@ import {
   FOOTPRINT, cellToWorld, worldToCell, cellsOf, isAreaFree,
 } from './scene/layoutGrid'
 import CrewHud from './components/CrewHud'
+import MachineLevelRow from './components/MachineLevelRow'
 import { placeNewItems } from './scene/defaultLayout'
 import './App.css'
 
@@ -93,7 +94,8 @@ export default function App() {
   const [streamStatus, setStreamStatus] = useState('disconnected')
   const [streamReady, setStreamReady] = useState(false)
   const [machines, setMachines] = useState([])
-  const [{ members: crew, requirements }, setCrewData] = useState({ members: [], requirements: [] })
+  const [crewData, setCrewData] = useState({ members: [], requirements: [], loaded: false })
+  const crew = crewData.members
   const [crewError, setCrewError] = useState(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyMachine, setHistoryMachine] = useState(null)
@@ -124,7 +126,8 @@ export default function App() {
   const ghostsRef = useRef(null)
   const cancelAssignRef = useRef(null)
   const crewDataRef = useRef(null)
-  crewDataRef.current = { members: crew, requirements }
+  crewDataRef.current = crewData
+  const crewFeedRef = useRef(null)
   const roleNamesRef = useRef(null)
   roleNamesRef.current = roleNames || {}
   const turnTagRef = useRef(null) // Hinweis am Mauszeiger, was sich beim Ziehen dreht
@@ -676,6 +679,7 @@ export default function App() {
     window.addEventListener('resize', handleResize)
 
     const crewFeed = createCrewFeed(TENANT_ID, setCrewData, setCrewError)
+    crewFeedRef.current = crewFeed
     crewFeed.load()
 
     const stream = subscribeShopfloorStream(
@@ -1043,6 +1047,14 @@ export default function App() {
               {rows.map(([k, v]) => (
                 <div className="mc-row" key={k}><span>{k}</span><span>{v ?? '—'}</span></div>
               ))}
+              <MachineLevelRow
+                key={`${info.machine_id}-${hover.pinned}`}
+                tenantId={TENANT_ID}
+                machineId={info.machine_id}
+                crewData={crewData}
+                editable={hover.pinned}
+                onSaved={() => crewFeedRef.current?.load()}
+              />
             </div>
             {!hover.pinned && <div className="mc-hint">Pult klicken: Leitstand · Maschine klicken: fixieren</div>}
           </div>

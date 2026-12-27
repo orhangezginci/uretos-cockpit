@@ -41,7 +41,7 @@ export function applyCrewEvent(crew, { event, member, member_id: memberId, machi
  * Wiederverbinden), handleEvent() übernimmt crew_event-Daten aus dem Shopfloor-Stream.
  */
 export function createCrewFeed(tenantId, onCrew, onError) {
-  let crew = { members: [], requirements: [] }
+  let crew = { members: [], requirements: [], loaded: false }
   let latestLoad = 0
   let eventsWhileLoading = null // die gerade geladene Liste kann älter sein als diese
   let retryTimer = null
@@ -62,7 +62,7 @@ export function createCrewFeed(tenantId, onCrew, onError) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       if (closed || thisLoad !== latestLoad) return
-      publish(eventsWhileLoading.reduce(applyCrewEvent, { members: data.members || [], requirements: data.requirements || [] }))
+      publish(eventsWhileLoading.reduce(applyCrewEvent, { members: data.members || [], requirements: data.requirements || [], loaded: true }))
       eventsWhileLoading = null
       onError(null)
     } catch (err) {

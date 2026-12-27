@@ -284,6 +284,46 @@ html, body, #root, .app-container {
 .mc-row span:first-child { color: #8b949e; }
 .mc-row span:last-child { text-align: right; word-break: break-all; }
 
+.mc-level-row { align-items: center; min-height: 22px; }
+.mc-level-row button { font: inherit; cursor: pointer; }
+.mc-level-row button:focus-visible { outline: 1px solid #0ce9ff; outline-offset: 1px; }
+.mc-level-value {
+  padding: 1px 6px;
+  margin-right: -7px;
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  color: #e6edf3;
+}
+.mc-level-value span { color: #0ce9ff; }
+.mc-level-value:hover { border-color: rgba(12, 233, 255, 0.4); background: rgba(12, 233, 255, 0.07); }
+
+.mc-levels { display: inline-flex; gap: 3px; }
+.mc-levels button {
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  background: none;
+  border: 1px solid #30363d;
+  border-radius: 3px;
+  color: #e6edf3;
+}
+.mc-levels button:hover { border-color: #0ce9ff; }
+.mc-levels button.active { background: rgba(12, 233, 255, 0.18); border-color: #0ce9ff; color: #0ce9ff; }
+.mc-levels button.blocked { color: #6e7681; border-style: dashed; cursor: not-allowed; }
+.mc-levels button.blocked:hover { border-color: #30363d; }
+.mc-levels[aria-busy='true'] { opacity: 0.6; }
+.mc-levels .mc-level-cancel { border-color: transparent; color: #8b949e; }
+
+.mc-level-message {
+  margin-top: 0.3rem;
+  padding: 0.3rem 0.4rem;
+  color: #e3b341;
+  background: rgba(227, 179, 65, 0.1);
+  border-left: 2px solid #e3b341;
+  border-radius: 2px;
+}
+
 .mc-close {
   background: none;
   border: none;

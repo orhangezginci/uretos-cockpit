@@ -20,21 +20,34 @@ export function assignmentBlock(member, machineId, { members, requirements }, ro
   return null
 }
 
+/**
+ * Warum geht dieses Level an der Maschine nicht? null = erlaubt.
+ * Wer schon zugewiesen ist, muss es erfüllen (gleiche Regel wie im crew-command-service).
+ */
+export function requirementBlock(machineId, level, { members }) {
+  const names = members
+    .filter((m) => m.machine_ids?.includes(machineId))
+    .filter((m) => m.clearance_level < level || (m.zone === 'training' && level >= TRAINING_BLOCKED_FROM_LEVEL))
+    .map((m) => m.name)
+  return names.length > 0 ? `Level ${level} geht nicht, zuerst lösen: ${names.join(', ')}` : null
+}
+
 const ERROR_TEXT = {
   member_not_found: 'Dieses Crew-Mitglied gibt es nicht mehr',
   machine_not_found: 'Diese Maschine gibt es nicht mehr',
   clearance_too_low: 'Das Level reicht für diese Maschine nicht aus',
   training_not_allowed: 'In Ausbildung ist diese Maschine nicht erlaubt',
   role_taken: 'Diese Rolle ist an der Maschine schon besetzt',
+  requirement_conflict: 'Zugewiesene Personen erfüllen dieses Level nicht',
 }
 
-async function send(method, tenantId, memberId, machineId) {
-  const url = `${API_BASE}/crew/${encodeURIComponent(memberId)}/machines/${encodeURIComponent(machineId)}`
+async function send(method, tenantId, path, data) {
+  const url = `${API_BASE}/crew/${path}`
   let res
   try {
     res = method === 'DELETE'
       ? await fetch(`${url}?tenant_id=${encodeURIComponent(tenantId)}`, { method })
-      : await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId }) })
+      : await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId, ...data }) })
   } catch {
     throw new Error('Crew-Dienst nicht erreichbar')
   }
@@ -44,5 +57,9 @@ async function send(method, tenantId, memberId, machineId) {
   throw new Error(ERROR_TEXT[code] || `Crew-Dienst meldet HTTP ${res.status}`)
 }
 
-export const assignMember = (tenantId, memberId, machineId) => send('PUT', tenantId, memberId, machineId)
-export const unassignMember = (tenantId, memberId, machineId) => send('DELETE', tenantId, memberId, machineId)
+const assignmentPath = (memberId, machineId) => `${encodeURIComponent(memberId)}/machines/${encodeURIComponent(machineId)}`
+
+export const assignMember = (tenantId, memberId, machineId) => send('PUT', tenantId, assignmentPath(memberId, machineId))
+export const unassignMember = (tenantId, memberId, machineId) => send('DELETE', tenantId, assignmentPath(memberId, machineId))
+export const setRequiredLevel = (tenantId, machineId, level) =>
+  send('PUT', tenantId, `machines/${encodeURIComponent(machineId)}/requirement`, { min_clearance_level: level })
