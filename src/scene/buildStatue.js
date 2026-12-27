@@ -1,9 +1,14 @@
 import { MeshBuilder, Mesh, StandardMaterial, Color3, DynamicTexture, TransformNode, VertexBuffer } from '@babylonjs/core'
+import { createGhostMaterial, createAuraMaterial } from './ghostMaterial'
 
 // Statusring am Sockel, gleiche Farben wie im Crew-Cockpit
 const ZONE_COLORS = { available: '#2F80ED', station: '#22C55E', training: '#E59A2B' }
 
 const RING_BRIGHTNESS = 0.75
+const GHOST_BODY_SCALE = 1.35 // größer als der Körper im Crew-Kreis, weil der Sockel fehlt
+const GHOST_RING_OPACITY = 0.3
+const GHOST_LABEL_OPACITY = 0.8
+const GHOST_LABEL_SCALE = 1.5 // gleicht die kleinere Statue aus
 const SPIKE = { width: 0.34, length: 2.2, alpha: 0.22 }
 
 const cache = new WeakMap()
@@ -63,6 +68,8 @@ function getParts(scene) {
     ring: template('statue-ring', [ring], ringMats.available),
     spike: template('statue-spike', [spike], spikeMat),
     ringMats,
+    ghostMat: createGhostMaterial(scene),
+    auraMat: createAuraMaterial(scene),
   }
   const heights = parts.spike.getVerticesData(VertexBuffer.PositionKind).filter((_, i) => i % 3 === 1)
   parts.spike.setVerticesData(VertexBuffer.ColorKind, heights.flatMap((y) => [1, 1, 1, SPIKE.alpha * (1 + y / SPIKE.length)]))
@@ -72,7 +79,7 @@ function getParts(scene) {
 }
 
 // Name auf das Schild zeichnen, lange Namen werden verkleinert
-function drawName(texture, name) {
+function drawName(texture, name, selected) {
   const ctx = texture.getContext()
   const { width, height } = texture.getSize()
   ctx.clearRect(0, 0, width, height)
@@ -84,18 +91,31 @@ function drawName(texture, name) {
   const boxWidth = Math.min(width, ctx.measureText(name).width + 40)
   ctx.fillStyle = 'rgba(8, 13, 17, 0.82)'
   ctx.fillRect((width - boxWidth) / 2, 12, boxWidth, height - 24)
-  ctx.fillStyle = '#c4d2da'
+  ctx.fillStyle = selected ? '#0ce9ff' : '#c4d2da'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
   ctx.fillText(name, width / 2, height / 2, width - 40)
   texture.update()
 }
 
-/** Statue eines Crew-Mitglieds mit Namensschild; `glowLayer` lässt Schild und Lichtkegel aus. */
-export function buildStatue(scene, member, { shadowGenerator, glowLayer } = {}) {
+/** Mitglied, zu dessen Statue das Mesh gehört: { memberId, assignedTo? } oder null. */
+export function statueInfoOf(node) {
+  while (node) {
+    if (node.metadata?.memberId) return node.metadata
+    node = node.parent
+  }
+  return null
+}
+
+/**
+ * Statue eines Crew-Mitglieds mit Namensschild; `glowLayer` lässt Schild und Lichtkegel aus.
+ * `ghost`: durchscheinender Umriss ohne Sockel, Lichtkegel und Schatten (steht für eine Zuweisung).
+ */
+export function buildStatue(scene, member, { shadowGenerator, glowLayer, ghost = false } = {}) {
   const id = member.member_id
   const parts = getParts(scene)
   const root = new TransformNode(`statue-${id}`, scene)
+  root.metadata = { memberId: id }
 
   const add = (template, name) => {
     const mesh = template.clone(`statue-${id}-${name}`, root)
@@ -105,14 +125,27 @@ export function buildStatue(scene, member, { shadowGenerator, glowLayer } = {}) 
   const body = add(parts.body, 'body')
   const plinth = add(parts.plinth, 'plinth')
   const ring = add(parts.ring, 'ring')
-  const spike = add(parts.spike, 'spike')
+  const spike = ghost ? null : add(parts.spike, 'spike')
+  let aura = null
+  if (ghost) {
+    body.material = parts.ghostMat
+    body.scaling.setAll(GHOST_BODY_SCALE)
+    aura = MeshBuilder.CreatePlane(`statue-${id}-aura`, { width: 2.6, height: 3.8 }, scene)
+    aura.material = parts.auraMat
+    aura.position.y = 1.8
+    aura.parent = root
+    aura.billboardMode = TransformNode.BILLBOARDMODE_ALL
+    aura.isPickable = false
+    aura.alphaIndex = 0 // hinter Körper und Schild zeichnen
+    plinth.visibility = 0 // nur noch Greiffläche
+  }
   ;[body, plinth, ring].forEach((mesh) => { mesh.isPickable = true }) // zum Greifen, Lichtkegel nicht
-  shadowGenerator?.addShadowCaster(body)
-  shadowGenerator?.addShadowCaster(plinth)
+  if (!ghost) [body, plinth].forEach((mesh) => shadowGenerator?.addShadowCaster(mesh))
 
   const label = MeshBuilder.CreatePlane(`statue-${id}-label`, { width: 4.4, height: 0.91 }, scene)
   label.position.y = 2.75
   label.parent = root
+  if (ghost) label.scaling.setAll(GHOST_LABEL_SCALE)
   label.billboardMode = TransformNode.BILLBOARDMODE_ALL
   const texture = new DynamicTexture(`statue-${id}-label-tex`, { width: 512, height: 106 }, scene, true)
   texture.hasAlpha = true
@@ -122,8 +155,8 @@ export function buildStatue(scene, member, { shadowGenerator, glowLayer } = {}) 
   labelMat.disableLighting = true
   labelMat.backFaceCulling = false
   label.material = labelMat
-  glowLayer?.addExcludedMesh(label)
-  glowLayer?.addExcludedMesh(spike)
+  const unlit = ghost ? [label, body, plinth, aura] : [label, spike]
+  unlit.forEach((mesh) => glowLayer?.addExcludedMesh(mesh))
 
   // Der GlowLayer beachtet mesh.visibility nicht: abgeblendete Ringe sollen nicht weiterleuchten
   let ringGlows = true
@@ -135,11 +168,12 @@ export function buildStatue(scene, member, { shadowGenerator, glowLayer } = {}) 
   }
 
   let shownName = null
+  let selected = false
   const update = (m) => {
     ring.material = parts.ringMats[m.zone] || parts.ringMats.available
     if (m.name !== shownName) {
       shownName = m.name
-      drawName(texture, m.name)
+      drawName(texture, m.name, selected)
     }
   }
   update(member)
@@ -147,16 +181,28 @@ export function buildStatue(scene, member, { shadowGenerator, glowLayer } = {}) 
   return {
     root,
     update,
+    /** Name hervorheben, solange die Details dieser Person offen sind. */
+    setSelected(value) {
+      if (value === selected) return
+      selected = value
+      drawName(texture, shownName, selected)
+    },
+    setLabelHeight(y) { label.position.y = y },
     setVisibility(v) {
       root.setEnabled(v > 0.01)
-      setRingGlow(v > 0.5)
-      ;[body, plinth, ring, spike, label].forEach((mesh) => { mesh.visibility = v })
+      setRingGlow(!ghost && v > 0.5)
+      body.visibility = v
+      if (ghost) {
+        aura.visibility = v
+        ring.visibility = v * GHOST_RING_OPACITY
+        label.visibility = v * GHOST_LABEL_OPACITY
+        return
+      }
+      ;[plinth, ring, spike, label].forEach((mesh) => { mesh.visibility = v })
     },
     dispose() {
-      shadowGenerator?.removeShadowCaster(body)
-      shadowGenerator?.removeShadowCaster(plinth)
-      glowLayer?.removeExcludedMesh(label)
-      glowLayer?.removeExcludedMesh(spike)
+      if (!ghost) [body, plinth].forEach((mesh) => shadowGenerator?.removeShadowCaster(mesh))
+      unlit.forEach((mesh) => glowLayer?.removeExcludedMesh(mesh))
       setRingGlow(true)
       labelMat.dispose()
       texture.dispose()

@@ -20,6 +20,7 @@ import { Chart, registerables } from 'chart.js'
 Chart.register(...registerables)
 import { subscribeShopfloorStream } from './services/shopfloorStream'
 import { createCrewFeed, loadRoleNames } from './services/crewFeed'
+import { assignmentBlock, assignMember, unassignMember } from './services/crewAssignments'
 import { CREW_FILTERS, filterCrew } from './services/crewFilter'
 import { loadLayout, saveMachinePosition, resetLayout } from './services/layoutStorage'
 import { buildEnvironment, GRID_CELL } from './scene/buildEnvironment'
@@ -31,16 +32,20 @@ import { createFocusController } from './scene/focusMode'
 import { drawFloorVein } from './scene/buildVeins'
 import { createTileHighlight } from './scene/tileHighlight'
 import { createCrewArea } from './scene/crewArea'
+import { createMachineGhosts } from './scene/machineGhosts'
+import { statueInfoOf } from './scene/buildStatue'
 import { createHallOutline } from './scene/hallOutline'
 import {
   FOOTPRINT, cellToWorld, worldToCell, cellsOf, isAreaFree,
 } from './scene/layoutGrid'
+import CrewHud from './components/CrewHud'
 import { placeNewItems } from './scene/defaultLayout'
 import './App.css'
 
 const TENANT_ID = 'schwarzwald-metallwaren'
 const FLOOR_Y = 0.02      // Maschinen stehen auf dem Boden
 const LIFT = 0.35         // so weit wird eine Maschine beim Ziehen angehoben
+const DRAG_START_PX = 6   // erst ab hier wird aus einem Klick auf eine Statue ein Ziehen
 
 // Maschinen-ID aus einem (Kind-)Mesh ermitteln (rootMesh.metadata.machineId)
 function machineIdOf(node) {
@@ -88,7 +93,7 @@ export default function App() {
   const [streamStatus, setStreamStatus] = useState('disconnected')
   const [streamReady, setStreamReady] = useState(false)
   const [machines, setMachines] = useState([])
-  const [crew, setCrew] = useState([])
+  const [{ members: crew, requirements }, setCrewData] = useState({ members: [], requirements: [] })
   const [crewError, setCrewError] = useState(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyMachine, setHistoryMachine] = useState(null)
@@ -103,6 +108,8 @@ export default function App() {
   const [crewSearch, setCrewSearch] = useState('')
   const [roleNames, setRoleNames] = useState(null)
   const [savedToast, setSavedToast] = useState(false)
+  const [crewDetailId, setCrewDetailId] = useState(null) // Mitglied, dessen Details offen sind
+  const [assignError, setAssignError] = useState(null) // Grund, warum eine Zuweisung nicht ging
   const [focusId, setFocusId] = useState(null) // Leitstand-Modus (Kamerafahrt zum Bedienpult)
   const [hover, setHover] = useState(null) // { id, pinned } — Info-Karte am Bedienpult
 
@@ -114,6 +121,12 @@ export default function App() {
   const hoverRef = useRef(null)
   const focusRef = useRef(null)
   const crewAreaRef = useRef(null)
+  const ghostsRef = useRef(null)
+  const cancelAssignRef = useRef(null)
+  const crewDataRef = useRef(null)
+  crewDataRef.current = { members: crew, requirements }
+  const roleNamesRef = useRef(null)
+  roleNamesRef.current = roleNames || {}
   const turnTagRef = useRef(null) // Hinweis am Mauszeiger, was sich beim Ziehen dreht
   const cardRef = useRef(null)
   const lastHighlightRef = useRef(null)
@@ -125,7 +138,8 @@ export default function App() {
   // Layout-Modus-Flag für die Szene; beim Ausschalten Drag abbrechen und Highlight ausblenden
   useEffect(() => {
     layoutModeRef.current = layoutMode
-    if (layoutMode) { hoverRef.current = null; setHover(null); focusRef.current?.exit() }
+    cancelAssignRef.current?.()
+    if (layoutMode) { setCrewDetailId(null); hoverRef.current = null; setHover(null); focusRef.current?.exit() }
     if (!layoutMode) {
       cancelDragRef.current?.()
       highlightRef.current?.hide()
@@ -137,8 +151,27 @@ export default function App() {
   useEffect(() => { focusRef.current?.refresh() }, [machines])
 
   // Crew-Kreis über der Halle: nur auf Knopfdruck und nie zwischen Kamera und Leitstand
-  useEffect(() => { crewAreaRef.current?.setMembers(crew) }, [crew])
-  useEffect(() => { crewAreaRef.current?.setHidden(!showCrew || !!focusId) }, [showCrew, focusId])
+  useEffect(() => {
+    crewAreaRef.current?.setMembers(crew)
+    ghostsRef.current?.setMembers(crew)
+  }, [crew])
+  useEffect(() => {
+    const hidden = !showCrew || !!focusId
+    if (hidden) { cancelAssignRef.current?.(); setCrewDetailId(null) }
+    crewAreaRef.current?.setHidden(hidden)
+    ghostsRef.current?.setHidden(hidden)
+  }, [showCrew, focusId])
+
+  useEffect(() => {
+    crewAreaRef.current?.setSelected(crewDetailId)
+    ghostsRef.current?.setSelected(crewDetailId)
+  }, [crewDetailId])
+
+  useEffect(() => {
+    if (!assignError) return
+    const timer = setTimeout(() => setAssignError(null), 6000)
+    return () => clearTimeout(timer)
+  }, [assignError])
 
   // Rollennamen für die Suche, erst wenn die Crew gebraucht wird
   useEffect(() => {
@@ -154,7 +187,9 @@ export default function App() {
   )
   const crewFiltered = crewFilter !== 'all' || crewSearch.trim() !== ''
   useEffect(() => {
-    crewAreaRef.current?.setMatching(crewFiltered && !layoutMode ? new Set(matchingCrew.map((m) => m.member_id)) : null)
+    const ids = crewFiltered && !layoutMode ? new Set(matchingCrew.map((m) => m.member_id)) : null
+    crewAreaRef.current?.setMatching(ids)
+    ghostsRef.current?.setMatching(ids)
   }, [matchingCrew, crewFiltered, layoutMode])
 
   // Pult-Display heller, solange die Karte zu dieser Maschine offen ist
@@ -219,6 +254,8 @@ export default function App() {
 
     const crewArea = createCrewArea(scene, { shadowGenerator, glowLayer })
     crewAreaRef.current = crewArea
+    const ghosts = createMachineGhosts(scene, { glowLayer }, (id) => renderedItemsRef.current.machines[id]?.mesh)
+    ghostsRef.current = ghosts
     const hallOutline = createHallOutline(scene)
 
     // ---------------- Layout-Modus: Drag & Drop mit Snapping ----------------
@@ -296,11 +333,12 @@ export default function App() {
         return pick?.hit ? pick : null
       }
       // Die Schiene ist nur ein Griff: sie verdeckt weder Statuen noch Maschinen
-      return nearest((m) => !crewArea.isRail(m) && (crewArea.isCrew(m) || machineIdOf(m) !== null)) || nearest(crewArea.isRail)
+      return nearest((m) => statueInfoOf(m) !== null || machineIdOf(m) !== null) || nearest(crewArea.isRail)
     }
     const pickMachine = () => {
       const mesh = pickFront()?.pickedMesh
-      return mesh && !crewArea.isCrew(mesh) ? { id: machineIdOf(mesh), part: mesh.name } : null
+      const id = mesh && machineIdOf(mesh)
+      return id ? { id, part: mesh.name } : null
     }
     const setHoverTarget = (id) => {
       const cur = hoverRef.current
@@ -326,6 +364,9 @@ export default function App() {
       }
       if (info.type !== PointerEventTypes.POINTERTAP || layoutModeRef.current) return // TAP = Klick ohne Drag
       if (focusCtl.isActive()) { focusCtl.exit(); return } // Klick irgendwo → Leitstand verlassen
+      const mesh = pickFront()?.pickedMesh
+      if (statueInfoOf(mesh)) return // Klick auf eine Statue: siehe endAssign
+      if (!mesh) setCrewDetailId(null)
       const hit = pickMachine()
       if (hit && /-(panel|screen|keys)$/.test(hit.part)) {
         // Klick aufs Bedienpult → Leitstand betreten
@@ -341,20 +382,116 @@ export default function App() {
       }
     })
 
-    // Ziehen an Schiene oder Statue dreht nur den Crew-Kreis, Ziehen daneben (Kamera) nur die Halle.
+    // Ziehen an der Schiene dreht nur den Crew-Kreis, Ziehen daneben (Kamera) nur die Halle.
     // Was sich drehen würde, leuchtet schon vor dem Klick und steht am Mauszeiger.
     let crewDrag = null // { plane, angle }
     let hallDrag = false
+    const showTag = (text, event, blocked = false) => {
+      const tag = turnTagRef.current
+      if (!tag) return
+      tag.style.opacity = text ? '1' : '0'
+      if (!text) return
+      tag.textContent = text
+      tag.classList.toggle('blocked', blocked)
+      const x = Math.max(8, Math.min(event.clientX + 16, window.innerWidth - tag.offsetWidth - 8))
+      tag.style.transform = `translate(${x}px, ${event.clientY + 18}px)`
+    }
     const showTurnTarget = (target, event) => {
       crewArea.setLit(target === 'crew')
       hallOutline.setLit(target === 'hall')
-      const tag = turnTagRef.current
-      if (!tag) return
-      tag.style.opacity = target ? '1' : '0'
-      if (!target) return
-      tag.textContent = target === 'crew' ? '↻ Crew drehen' : '↻ Halle drehen'
-      tag.style.transform = `translate(${event.clientX + 16}px, ${event.clientY + 18}px)`
+      showTag(target && (target === 'crew' ? '↻ Crew drehen' : '↻ Halle drehen'), event)
     }
+
+    // Statue auf eine Maschine ziehen weist zu. Eine Geisterstatue wegziehen löst die Zuweisung,
+    // auf einer anderen Maschine abgelegt zieht sie dorthin um.
+    let assignDrag = null // { member, from, startX, startY, preview, target, block }
+    const memberById = (id) => crewDataRef.current.members.find((m) => m.member_id === id)
+    const machineName = (id) => {
+      const raw = machinesRef.current.find((m) => m.machine_id === id)
+      return (raw && normalizeMachine(raw).name) || id
+    }
+    // Maschine unter dem Mauszeiger, sonst die, auf oder direkt vor deren Stellfläche der Punkt liegt
+    const machineAt = (foot) => {
+      const picked = pickMachineId()
+      if (picked || !foot) return picked
+      const { col, row } = worldToCell(foot.x, foot.z)
+      const standsAt = (r) => Object.entries(renderedItemsRef.current.machines)
+        .find(([, it]) => cellsOf(it.col, it.row, FOOTPRINT).some((c) => c[0] === col && c[1] === r))?.[0]
+      return standsAt(row) || standsAt(row - 1) || null
+    }
+
+    const startAssign = (info, { memberId, assignedTo }) => {
+      const member = memberById(memberId)
+      if (!member) return
+      assignDrag = { member, from: assignedTo || null, startX: info.event.clientX, startY: info.event.clientY, preview: null, target: null, block: null }
+      camera.inertialAlphaOffset = 0
+      camera.inertialBetaOffset = 0
+    }
+    const moveAssign = (event) => {
+      const d = assignDrag
+      if (!d.preview) {
+        if (Math.hypot(event.clientX - d.startX, event.clientY - d.startY) < DRAG_START_PX) return
+        d.preview = ghosts.createPreview(d.member)
+        crewArea.setSpotlight(d.member.member_id)
+        if (d.from) ghosts.lift(d.member.member_id, d.from)
+        setHoverTarget(null)
+        showTurnTarget(null)
+        setAssignError(null)
+        canvas.style.cursor = 'grabbing'
+      }
+      const foot = groundPoint()
+      d.target = machineAt(foot)
+      const items = renderedItemsRef.current
+      const item = d.target && items.machines[d.target]
+      d.block = !d.target || d.target === d.from ? null
+        : assignmentBlock(d.member, d.target, crewDataRef.current, roleNamesRef.current)
+
+      if (item) highlight.show(cellsOf(item.col, item.row, FOOTPRINT), !d.block)
+      else highlight.hide()
+      if (item && !d.block) d.preview.snapTo(d.target)
+      else d.preview.moveTo(foot)
+
+      const { name } = d.member
+      if (d.block) showTag(`✕ ${d.block}`, event, true)
+      else if (d.target && d.target === d.from) showTag(`${name} bleibt an ${machineName(d.from)}`, event)
+      else if (d.target) showTag(`${name} → ${machineName(d.target)}`, event)
+      else showTag(d.from ? `Loslassen: ${name} von ${machineName(d.from)} lösen` : `${name} auf eine Maschine ziehen`, event)
+    }
+    const endAssign = async (commit) => {
+      const d = assignDrag
+      if (!d) return
+      assignDrag = null
+      canvas.style.cursor = ''
+      showTurnTarget(null)
+      if (!d.preview) { // nur ein Klick: Details zeigen
+        if (commit) setCrewDetailId(d.member.member_id)
+        return
+      }
+      highlight.hide()
+      crewArea.setSpotlight(null)
+
+      const id = d.member.member_id
+      const assign = d.target && d.target !== d.from
+      const unassign = d.from && d.target !== d.from
+      try {
+        if (!commit || (!assign && !unassign)) return
+        if (d.block) throw new Error(d.block)
+        if (!d.target) d.preview.moveTo(null)
+        // Beim Umziehen zuerst zuweisen: klappt das nicht, bleibt alles, wie es war
+        if (assign) await assignMember(TENANT_ID, id, d.target)
+        if (unassign) await unassignMember(TENANT_ID, id, d.from)
+      } catch (err) {
+        if (sceneRef.current === scene) setAssignError(err.message)
+      } finally {
+        // Den bestätigten Stand holen, falls das Live-Event ausbleibt
+        if (commit && !d.block && (assign || unassign)) await crewFeed.load()
+        if (sceneRef.current === scene) {
+          d.preview.dispose()
+          if (!assignDrag) ghosts.lift(null)
+        }
+      }
+    }
+    cancelAssignRef.current = () => endAssign(false)
     const endTurn = () => {
       crewDrag = null
       hallDrag = false
@@ -366,8 +503,20 @@ export default function App() {
       if (!crewDrag && !hallDrag) showTurnTarget(null)
     })
     const handleCrewPointer = (info) => {
+      if (assignDrag) {
+        info.skipOnPointerObservable = true
+        if (info.type === PointerEventTypes.POINTERMOVE) moveAssign(info.event)
+        if (info.type === PointerEventTypes.POINTERUP) endAssign(true)
+        return
+      }
       if (info.type === PointerEventTypes.POINTERDOWN && info.event.button === 0 && !focusCtl.ownsCamera()) {
         const pick = pickFront()
+        const statue = statueInfoOf(pick?.pickedMesh)
+        if (statue) {
+          startAssign(info, statue)
+          info.skipOnPointerObservable = true
+          return
+        }
         if (!crewArea.isCrew(pick?.pickedMesh)) {
           hallDrag = true
           return
@@ -397,7 +546,7 @@ export default function App() {
     scene.onPrePointerObservable.add((info) => {
       if (!layoutModeRef.current) {
         handleCrewPointer(info)
-        if (info.type === PointerEventTypes.POINTERMOVE && !crewDrag) {
+        if (info.type === PointerEventTypes.POINTERMOVE && !crewDrag && !assignDrag) {
           const showTurn = crewArea.isShown() && !focusCtl.ownsCamera()
           if (hallDrag) {
             if (showTurn) showTurnTarget('hall', info.event)
@@ -405,11 +554,15 @@ export default function App() {
             return
           }
           const mesh = pickFront()?.pickedMesh
-          const onCrew = crewArea.isCrew(mesh)
-          const id = mesh && !onCrew ? machineIdOf(mesh) : null
+          const id = mesh ? machineIdOf(mesh) : null
           setHoverTarget(id)
           canvas.style.cursor = id ? 'pointer' : showTurn ? 'grab' : ''
-          showTurnTarget(id || !showTurn ? null : onCrew ? 'crew' : 'hall', info.event)
+          const statue = showTurn ? statueInfoOf(mesh) : null
+          const member = statue && memberById(statue.memberId)
+          showTurnTarget(id || member || !showTurn ? null : crewArea.isRail(mesh) ? 'crew' : 'hall', info.event)
+          if (member) {
+            showTag(statue.assignedTo ? `✋ ${member.name}: wegziehen zum Lösen · Klick: Details` : `✋ ${member.name}: auf Maschine ziehen · Klick: Details`, info.event)
+          }
         }
         return
       }
@@ -477,13 +630,16 @@ export default function App() {
 
     const handleKeyDown = (e) => {
       if (e.key !== 'Escape') return
+      if (assignDrag) { endAssign(false); return }
       endDrag(false)
       focusCtl.exit()
+      setCrewDetailId(null)
       if (hoverRef.current) { hoverRef.current = null; setHover(null) }
     }
     const handlePointerUp = () => { // Loslassen außerhalb des Canvas
       if (drag) endDrag(true)
       if (crewDrag || hallDrag) endTurn()
+      if (assignDrag) endAssign(false)
     }
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('pointerup', handlePointerUp)
@@ -496,6 +652,7 @@ export default function App() {
       if (!inFocus && camera.alpha !== lastAlpha) crewArea.orbitWith(camera.alpha - lastAlpha, camera.target)
       lastAlpha = camera.alpha
       crewArea.tick(engine.getDeltaTime() / 1000, t)
+      ghosts.tick(engine.getDeltaTime() / 1000)
       const items = renderedItemsRef.current
       Object.values(items.machines).forEach((it) => it.mesh && tickMachine(it.mesh, t))
 
@@ -517,7 +674,7 @@ export default function App() {
     const handleResize = () => engine.resize()
     window.addEventListener('resize', handleResize)
 
-    const crewFeed = createCrewFeed(TENANT_ID, setCrew, setCrewError)
+    const crewFeed = createCrewFeed(TENANT_ID, setCrewData, setCrewError)
     crewFeed.load()
 
     const stream = subscribeShopfloorStream(
@@ -545,9 +702,12 @@ export default function App() {
       window.removeEventListener('pointerup', handlePointerUp)
       focusCtl.dispose()
       crewArea.dispose()
+      ghosts.dispose()
       engine.dispose()
       focusRef.current = null
       crewAreaRef.current = null
+      ghostsRef.current = null
+      cancelAssignRef.current = null
       sceneRef.current = null
       shadowRef.current = null
       highlightRef.current = null
@@ -812,6 +972,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusId, hudOpen, streamReady])
 
+  const crewDetail = crew.find((m) => m.member_id === crewDetailId)
+  const machineNameOf = (id) => {
+    const raw = machines.find((m) => m.machine_id === id)
+    return (raw && normalizeMachine(raw).name) || id
+  }
+
   const handleReset = () => {
     resetLayout()
     window.location.reload()
@@ -914,7 +1080,18 @@ export default function App() {
         </div>
       )}
 
+      {crewDetail && (
+        <CrewHud
+          member={crewDetail}
+          roleName={roleNames?.[crewDetail.role_id] ?? '…'}
+          machineNames={(crewDetail.machine_ids || []).map((id) => ({ id, name: machineNameOf(id) }))}
+          onClose={() => setCrewDetailId(null)}
+        />
+      )}
+
       <div ref={turnTagRef} className="turn-tag" />
+
+      {assignError && <div className="assign-error" role="alert">{assignError}</div>}
 
       {savedToast && <div className="toast-saved">✓ Position gespeichert</div>}
 

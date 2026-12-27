@@ -25,6 +25,8 @@ export function createCrewArea(scene, options) {
   let hidden = true
   let visibility = 0
   let matching = null // Set der member_ids, die zum Filter passen; null = alle
+  let selected = null // member_id mit offenen Details
+  let spotlight = null // member_id, deren Zuweisung gerade gezogen wird: alle anderen treten zurück
 
   // Schiene, die alle Statuen verbindet: der Griff zum Drehen. Die Greiffläche ist breiter als sichtbar.
   const railMat = new StandardMaterial('crew-rail-mat', scene)
@@ -85,6 +87,7 @@ export function createCrewArea(scene, options) {
         statue.root.parent = ring
         statue.setVisibility(visibility)
         statue.root.position.set(place.x, HOVER_HEIGHT, place.z) // neu: direkt an seinen Platz
+        statue.setSelected(m.member_id === selected)
         statues.set(m.member_id, { statue, dim: 1, ...place })
       })
     },
@@ -92,6 +95,11 @@ export function createCrewArea(scene, options) {
     setHidden(value) { hidden = value },
     /** Alle Statuen außer diesen abblenden (null = alle zeigen). */
     setMatching(ids) { matching = ids },
+    setSelected(id) {
+      selected = id
+      statues.forEach(({ statue }, memberId) => statue.setSelected(memberId === id))
+    },
+    setSpotlight(id) { spotlight = id },
     isShown: () => !hidden,
     setLit(lit) { railMat.alpha = lit ? RAIL_ALPHA_LIT : RAIL_ALPHA },
 
@@ -120,7 +128,8 @@ export function createCrewArea(scene, options) {
         showRail()
       }
       statues.forEach((entry, id) => {
-        const dimTarget = !matching || matching.has(id) ? 1 : DIMMED
+        const lit = spotlight ? id === spotlight : !matching || matching.has(id)
+        const dimTarget = lit ? 1 : DIMMED
         if (entry.dim === dimTarget) return
         entry.dim += (dimTarget - entry.dim) * (1 - Math.exp(-FADE_RATE * dt))
         if (Math.abs(dimTarget - entry.dim) < 0.01) entry.dim = dimTarget

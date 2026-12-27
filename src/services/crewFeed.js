@@ -9,30 +9,48 @@ export async function loadRoleNames() {
   return Object.fromEntries(items.map(({ id, value }) => [id, value]))
 }
 
-/** Eine Live-Änderung auf die Mitgliederliste anwenden. */
-export function applyCrewEvent(members, { event, member }) {
-  if (!member) return members
+function applyMemberEvent(members, event, member) {
   if (event === 'deleted') return members.filter((m) => m.member_id !== member.member_id)
-  if (event !== 'created' && event !== 'updated') return members
   return members.some((m) => m.member_id === member.member_id)
     ? members.map((m) => (m.member_id === member.member_id ? { ...m, ...member } : m))
-    : [...members, member]
+    : [...members, { machine_ids: [], ...member }]
+}
+
+/** Eine Live-Änderung auf { members, requirements } anwenden; Unbekanntes lässt den Stand unverändert. */
+export function applyCrewEvent(crew, { event, member, member_id: memberId, machine_id: machineId, min_clearance_level: level }) {
+  if (member && ['created', 'updated', 'deleted'].includes(event)) {
+    return { ...crew, members: applyMemberEvent(crew.members, event, member) }
+  }
+  if (event === 'assigned' || event === 'unassigned') {
+    const members = crew.members.map((m) => {
+      if (m.member_id !== memberId) return m
+      const others = (m.machine_ids || []).filter((id) => id !== machineId)
+      return { ...m, machine_ids: event === 'assigned' ? [...others, machineId] : others }
+    })
+    return { ...crew, members }
+  }
+  if (event === 'requirement_set') {
+    const others = crew.requirements.filter((r) => r.machine_id !== machineId)
+    return { ...crew, requirements: [...others, { machine_id: machineId, min_clearance_level: level }] }
+  }
+  return crew
 }
 
 /**
  * Hält die Crew eines Mandanten aktuell: load() liest die ganze Liste (auch nach jedem
  * Wiederverbinden), handleEvent() übernimmt crew_event-Daten aus dem Shopfloor-Stream.
  */
-export function createCrewFeed(tenantId, onMembers, onError) {
-  let members = []
+export function createCrewFeed(tenantId, onCrew, onError) {
+  let crew = { members: [], requirements: [] }
   let latestLoad = 0
   let eventsWhileLoading = null // die gerade geladene Liste kann älter sein als diese
   let retryTimer = null
   let closed = false
 
   const publish = (next) => {
-    members = [...next].sort((a, b) => a.name.localeCompare(b.name) || a.member_id.localeCompare(b.member_id))
-    onMembers(members)
+    const members = [...next.members].sort((a, b) => a.name.localeCompare(b.name) || a.member_id.localeCompare(b.member_id))
+    crew = { ...next, members }
+    onCrew(crew)
   }
 
   async function load() {
@@ -44,7 +62,7 @@ export function createCrewFeed(tenantId, onMembers, onError) {
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       if (closed || thisLoad !== latestLoad) return
-      publish(eventsWhileLoading.reduce(applyCrewEvent, data.members || []))
+      publish(eventsWhileLoading.reduce(applyCrewEvent, { members: data.members || [], requirements: data.requirements || [] }))
       eventsWhileLoading = null
       onError(null)
     } catch (err) {
@@ -61,8 +79,8 @@ export function createCrewFeed(tenantId, onMembers, onError) {
     handleEvent(data) {
       if (closed) return
       eventsWhileLoading?.push(data)
-      const next = applyCrewEvent(members, data)
-      if (next !== members) publish(next)
+      const next = applyCrewEvent(crew, data)
+      if (next !== crew) publish(next)
     },
     close() {
       closed = true
