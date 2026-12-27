@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Engine,
   Scene,
@@ -19,6 +19,8 @@ import {
 import { Chart, registerables } from 'chart.js'
 Chart.register(...registerables)
 import { subscribeShopfloorStream } from './services/shopfloorStream'
+import { createCrewFeed, loadRoleNames } from './services/crewFeed'
+import { CREW_FILTERS, filterCrew } from './services/crewFilter'
 import { loadLayout, saveMachinePosition, resetLayout } from './services/layoutStorage'
 import { buildEnvironment, GRID_CELL } from './scene/buildEnvironment'
 import { loadMachineVisual } from './scene/machineShapes'
@@ -28,11 +30,14 @@ import { normalizeMachine, STATUS_META, ITEM_STATE_META, OP_MODE_META, formatSin
 import { createFocusController } from './scene/focusMode'
 import { drawFloorVein } from './scene/buildVeins'
 import { createTileHighlight } from './scene/tileHighlight'
+import { createCrewArea } from './scene/crewArea'
+import { createHallOutline } from './scene/hallOutline'
 import {
   FOOTPRINT, BOX_FOOTPRINT, cellToWorld, worldToCell, cellsOf, isAreaFree, findFreeCell,
 } from './scene/layoutGrid'
 import './App.css'
 
+const TENANT_ID = 'schwarzwald-metallwaren'
 const FLOOR_Y = 0.02      // Maschinen stehen auf dem Boden
 const LIFT = 0.35         // so weit wird eine Maschine beim Ziehen angehoben
 const BOX_ROW = -3        // Connector-Boxen hinten
@@ -85,6 +90,8 @@ export default function App() {
   const [streamStatus, setStreamStatus] = useState('disconnected')
   const [streamReady, setStreamReady] = useState(false)
   const [machines, setMachines] = useState([])
+  const [crew, setCrew] = useState([])
+  const [crewError, setCrewError] = useState(null)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyMachine, setHistoryMachine] = useState(null)
   const [historyData, setHistoryData] = useState(null)
@@ -93,6 +100,10 @@ export default function App() {
   const [hudStatusHistory, setHudStatusHistory] = useState([])
   const [historyStatusHistory, setHistoryStatusHistory] = useState([])
   const [layoutMode, setLayoutMode] = useState(false)
+  const [showCrew, setShowCrew] = useState(false)
+  const [crewFilter, setCrewFilter] = useState('all')
+  const [crewSearch, setCrewSearch] = useState('')
+  const [roleNames, setRoleNames] = useState(null)
   const [savedToast, setSavedToast] = useState(false)
   const [focusId, setFocusId] = useState(null) // Leitstand-Modus (Kamerafahrt zum Bedienpult)
   const [hover, setHover] = useState(null) // { id, pinned } — Info-Karte am Bedienpult
@@ -104,6 +115,8 @@ export default function App() {
   const layoutModeRef = useRef(false)
   const hoverRef = useRef(null)
   const focusRef = useRef(null)
+  const crewAreaRef = useRef(null)
+  const turnTagRef = useRef(null) // Hinweis am Mauszeiger, was sich beim Ziehen dreht
   const cardRef = useRef(null)
   const lastHighlightRef = useRef(null)
   const machinesRef = useRef([])
@@ -125,6 +138,27 @@ export default function App() {
   // Holo-Display im Leitstand mit neuen Live-Daten aktualisieren
   useEffect(() => { focusRef.current?.refresh() }, [machines])
 
+  // Crew-Kreis über der Halle: nur auf Knopfdruck und nie zwischen Kamera und Leitstand
+  useEffect(() => { crewAreaRef.current?.setMembers(crew) }, [crew])
+  useEffect(() => { crewAreaRef.current?.setHidden(!showCrew || !!focusId) }, [showCrew, focusId])
+
+  // Rollennamen für die Suche, erst wenn die Crew gebraucht wird
+  useEffect(() => {
+    if (!showCrew || roleNames) return
+    loadRoleNames().then(setRoleNames).catch((err) => console.error('[Crew Roles Error]', err))
+  }, [showCrew, roleNames])
+
+  // Filter und Suche blenden die übrigen Statuen ab. Im Layout-Modus ist die Filterleiste
+  // nicht zu sehen, deshalb wirkt der Filter dort auch nicht.
+  const matchingCrew = useMemo(
+    () => filterCrew(crew, crewFilter, crewSearch, roleNames || {}),
+    [crew, crewFilter, crewSearch, roleNames]
+  )
+  const crewFiltered = crewFilter !== 'all' || crewSearch.trim() !== ''
+  useEffect(() => {
+    crewAreaRef.current?.setMatching(crewFiltered && !layoutMode ? new Set(matchingCrew.map((m) => m.member_id)) : null)
+  }, [matchingCrew, crewFiltered, layoutMode])
+
   // Pult-Display heller, solange die Karte zu dieser Maschine offen ist
   useEffect(() => {
     const items = renderedItemsRef.current.machines
@@ -138,6 +172,7 @@ export default function App() {
     const canvas = canvasRef.current
     const engine = new Engine(canvas, true)
     const scene = new Scene(engine)
+    scene.doNotHandleCursors = true // sonst setzt Babylon den Mauszeiger bei jeder Bewegung zurück
     sceneRef.current = scene
 
     scene.clearColor = new Color3(0.015, 0.017, 0.022)
@@ -184,17 +219,22 @@ export default function App() {
 
     buildEnvironment(scene, shadowGenerator)
 
+    const crewArea = createCrewArea(scene, { shadowGenerator, glowLayer })
+    crewAreaRef.current = crewArea
+    const hallOutline = createHallOutline(scene)
+
     // ---------------- Layout-Modus: Drag & Drop mit Snapping ----------------
     const highlight = createTileHighlight(scene, GRID_CELL, FOOTPRINT.length)
     highlight.meshes.forEach((m) => glowLayer.addExcludedMesh(m))
     highlightRef.current = highlight
 
     const groundPlane = Plane.FromPositionAndNormal(Vector3.Zero(), Vector3.Up())
-    const groundPoint = () => {
+    const pointerOnPlane = (plane) => {
       const ray = scene.createPickingRay(scene.pointerX, scene.pointerY, Matrix.Identity(), camera)
-      const dist = ray.intersectsPlane(groundPlane)
+      const dist = ray.intersectsPlane(plane)
       return dist == null ? null : ray.origin.add(ray.direction.scale(dist))
     }
+    const groundPoint = () => pointerOnPlane(groundPlane)
     const pickMachineId = () => {
       const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && machineIdOf(m) !== null)
       return pick?.hit ? machineIdOf(pick.pickedMesh) : null
@@ -252,11 +292,18 @@ export default function App() {
     focusRef.current = focusCtl
 
     // Maschine (und getroffenes Teil) unter dem Cursor; ein Körper davor verdeckt dahinterliegende
-    const pickMachine = () => {
-      const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && machineIdOf(m) !== null)
-      return pick?.hit ? { id: machineIdOf(pick.pickedMesh), part: pick.pickedMesh.name } : null
+    const pickFront = () => {
+      const nearest = (test) => {
+        const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && test(m))
+        return pick?.hit ? pick : null
+      }
+      // Die Schiene ist nur ein Griff: sie verdeckt weder Statuen noch Maschinen
+      return nearest((m) => !crewArea.isRail(m) && (crewArea.isCrew(m) || machineIdOf(m) !== null)) || nearest(crewArea.isRail)
     }
-    const pickHotspotId = () => pickMachine()?.id ?? null
+    const pickMachine = () => {
+      const mesh = pickFront()?.pickedMesh
+      return mesh && !crewArea.isCrew(mesh) ? { id: machineIdOf(mesh), part: mesh.name } : null
+    }
     const setHoverTarget = (id) => {
       const cur = hoverRef.current
       if (focusCtl.isActive() || cur?.pinned || (cur?.id ?? null) === id) return
@@ -295,14 +342,76 @@ export default function App() {
         setHover(null)
       }
     })
-    canvas.addEventListener('pointerleave', () => setHoverTarget(null))
+
+    // Ziehen an Schiene oder Statue dreht nur den Crew-Kreis, Ziehen daneben (Kamera) nur die Halle.
+    // Was sich drehen würde, leuchtet schon vor dem Klick und steht am Mauszeiger.
+    let crewDrag = null // { plane, angle }
+    let hallDrag = false
+    const showTurnTarget = (target, event) => {
+      crewArea.setLit(target === 'crew')
+      hallOutline.setLit(target === 'hall')
+      const tag = turnTagRef.current
+      if (!tag) return
+      tag.style.opacity = target ? '1' : '0'
+      if (!target) return
+      tag.textContent = target === 'crew' ? '↻ Crew drehen' : '↻ Halle drehen'
+      tag.style.transform = `translate(${event.clientX + 16}px, ${event.clientY + 18}px)`
+    }
+    const endTurn = () => {
+      crewDrag = null
+      hallDrag = false
+      canvas.style.cursor = ''
+      showTurnTarget(null)
+    }
+    canvas.addEventListener('pointerleave', () => {
+      setHoverTarget(null)
+      if (!crewDrag && !hallDrag) showTurnTarget(null)
+    })
+    const handleCrewPointer = (info) => {
+      if (info.type === PointerEventTypes.POINTERDOWN && info.event.button === 0 && !focusCtl.ownsCamera()) {
+        const pick = pickFront()
+        if (!crewArea.isCrew(pick?.pickedMesh)) {
+          hallDrag = true
+          return
+        }
+        crewDrag = {
+          plane: Plane.FromPositionAndNormal(pick.pickedPoint, Vector3.Up()),
+          angle: crewArea.angleOf(pick.pickedPoint),
+        }
+        showTurnTarget('crew', info.event)
+        camera.inertialAlphaOffset = 0 // ein Nachlaufen der Halle beenden
+        camera.inertialBetaOffset = 0
+        canvas.style.cursor = 'grabbing'
+        info.skipOnPointerObservable = true
+      } else if (info.type === PointerEventTypes.POINTERMOVE && crewDrag) {
+        info.skipOnPointerObservable = true
+        showTurnTarget('crew', info.event)
+        const point = pointerOnPlane(crewDrag.plane)
+        if (!point) return
+        const angle = crewArea.angleOf(point)
+        crewArea.turn(angle - crewDrag.angle)
+        crewDrag.angle = angle
+      } else if (info.type === PointerEventTypes.POINTERUP && (crewDrag || hallDrag)) {
+        endTurn()
+      }
+    }
 
     scene.onPrePointerObservable.add((info) => {
       if (!layoutModeRef.current) {
-        if (info.type === PointerEventTypes.POINTERMOVE) {
-          const id = pickHotspotId()
+        handleCrewPointer(info)
+        if (info.type === PointerEventTypes.POINTERMOVE && !crewDrag) {
+          const showTurn = crewArea.isShown() && !focusCtl.ownsCamera()
+          if (hallDrag) {
+            if (showTurn) showTurnTarget('hall', info.event)
+            canvas.style.cursor = 'grabbing'
+            return
+          }
+          const mesh = pickFront()?.pickedMesh
+          const onCrew = crewArea.isCrew(mesh)
+          const id = mesh && !onCrew ? machineIdOf(mesh) : null
           setHoverTarget(id)
-          canvas.style.cursor = id ? 'pointer' : ''
+          canvas.style.cursor = id ? 'pointer' : showTurn ? 'grab' : ''
+          showTurnTarget(id || !showTurn ? null : onCrew ? 'crew' : 'hall', info.event)
         }
         return
       }
@@ -374,13 +483,21 @@ export default function App() {
       focusCtl.exit()
       if (hoverRef.current) { hoverRef.current = null; setHover(null) }
     }
-    const handlePointerUp = () => { if (drag) endDrag(true) } // Loslassen außerhalb des Canvas
+    const handlePointerUp = () => { // Loslassen außerhalb des Canvas
+      if (drag) endDrag(true)
+      if (crewDrag || hallDrag) endTurn()
+    }
     window.addEventListener('keydown', handleKeyDown)
     window.addEventListener('pointerup', handlePointerUp)
 
+    let lastAlpha = camera.alpha
     scene.onBeforeRenderObservable.add(() => {
       const t = performance.now() / 1000
+      const inFocus = focusCtl.ownsCamera() // die Kamerafahrt zählt nicht als Drehung der Halle
       focusCtl.tick(engine.getDeltaTime() / 1000, t)
+      if (!inFocus && camera.alpha !== lastAlpha) crewArea.orbitWith(camera.alpha - lastAlpha, camera.target)
+      lastAlpha = camera.alpha
+      crewArea.tick(engine.getDeltaTime() / 1000, t)
       const items = renderedItemsRef.current
       Object.values(items.machines).forEach((it) => it.mesh && tickMachine(it.mesh, t))
 
@@ -402,8 +519,11 @@ export default function App() {
     const handleResize = () => engine.resize()
     window.addEventListener('resize', handleResize)
 
+    const crewFeed = createCrewFeed(TENANT_ID, setCrew, setCrewError)
+    crewFeed.load()
+
     const stream = subscribeShopfloorStream(
-      'schwarzwald-metallwaren',
+      TENANT_ID,
       (incomingMachines) => {
         setMachines((prev) => {
           const byId = Object.fromEntries(prev.map((m) => [m.machine_id, m]))
@@ -413,19 +533,23 @@ export default function App() {
           return Object.values(byId)
         })
       },
-      (status) => setStreamStatus(status)
+      (status) => setStreamStatus(status),
+      { onCrewEvent: crewFeed.handleEvent, onConnected: crewFeed.load }
     )
     streamRef.current = stream
     setStreamReady(true)
 
     return () => {
       stream.close()
+      crewFeed.close()
       window.removeEventListener('resize', handleResize)
       window.removeEventListener('keydown', handleKeyDown)
       window.removeEventListener('pointerup', handlePointerUp)
       focusCtl.dispose()
+      crewArea.dispose()
       engine.dispose()
       focusRef.current = null
+      crewAreaRef.current = null
       sceneRef.current = null
       shadowRef.current = null
       highlightRef.current = null
@@ -725,6 +849,13 @@ export default function App() {
         >
           {layoutMode ? '✓ Layout-Modus aktiv' : '✏️ Layout bearbeiten'}
         </button>
+        <button
+          onClick={() => setShowCrew((v) => !v)}
+          className={`layout-btn ${showCrew ? 'active' : ''}`}
+          aria-pressed={showCrew}
+        >
+          {showCrew ? '✓ Crew sichtbar' : '👥 Crew anzeigen'}
+        </button>
         {layoutMode && (
           <>
             <span className="layout-hint">Maschine ziehen zum Verschieben · Esc = abbrechen</span>
@@ -779,11 +910,39 @@ export default function App() {
         </div>
       )}
 
+      {showCrew && !layoutMode && !focusId && (
+        <div className="crew-filter">
+          {crewFiltered && <span className="crew-filter-count" role="status">{matchingCrew.length} von {crew.length}</span>}
+          {CREW_FILTERS.map(({ key, label, color }) => (
+            <button
+              key={key}
+              className={`crew-chip ${crewFilter === key ? 'active' : ''}`}
+              aria-pressed={crewFilter === key}
+              onClick={() => setCrewFilter(key)}
+            >
+              {color && <span className="crew-chip-dot" style={{ background: color }} />}
+              {label}
+            </button>
+          ))}
+          <input
+            type="search"
+            className="crew-search"
+            placeholder="Name, Rolle, Skill …"
+            aria-label="Crew durchsuchen"
+            value={crewSearch}
+            onChange={(e) => setCrewSearch(e.target.value)}
+          />
+        </div>
+      )}
+
+      <div ref={turnTagRef} className="turn-tag" />
+
       {savedToast && <div className="toast-saved">✓ Position gespeichert</div>}
 
       <div className="stream-badge">
         <span className={`dot ${streamStatus === 'connected' ? 'ok' : ''}`} />
-        Status: {streamStatus} | Live-Maschinen: {machines.length}
+        Status: {streamStatus} | Live-Maschinen: {machines.length} | Crew: {crew.length}
+        {crewError && <span role="alert" style={{ color: '#f85149' }}>· Crew nicht geladen ({crewError})</span>}
       </div>
 
       {/* History Panel (wie shopfloor-stream-poc) */}

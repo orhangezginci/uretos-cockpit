@@ -107,6 +107,7 @@ export function createFocusController({ scene, camera, glowLayer, getItems, getI
 
   return {
     isActive: () => !!focus && focus.fxTarget === 1,
+    ownsCamera: () => !!focus, // auch noch während der Rückfahrt
 
     enter(id) {
       const item = getItems().machines[id]

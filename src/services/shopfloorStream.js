@@ -1,8 +1,9 @@
-export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusChange, intervalMs = 5000) {
+export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusChange, { onCrewEvent, onConnected, intervalMs = 5000 } = {}) {
   const API_BASE = "http://localhost:8888/api/v1"
 
   let eventSource = null
   let timer = null
+  let retryTimer = null
 
   async function fetchOverview() {
     try {
@@ -57,6 +58,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
 
     es.addEventListener('connected', () => {
       if (onStatusChange) onStatusChange('SSE verbunden')
+      if (onConnected) onConnected() // auch nach jedem Wiederverbinden: dazwischen gingen Events verloren
     })
 
     es.addEventListener('message', (event) => {
@@ -65,7 +67,9 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
         const data = payload.data || {}
         if (data.tenant_id && data.tenant_id !== tenant) return
 
-        if (payload.type === 'telemetry_update' && onMachinesUpdated) {
+        if (payload.type === 'crew_event') {
+          if (onCrewEvent) onCrewEvent(data)
+        } else if (payload.type === 'telemetry_update' && onMachinesUpdated) {
           // Telemetrie-Update für einzelne Maschine: flach in die Maschinenliste einbauen
           const m = {
             machine_id: data.machine_id,
@@ -94,7 +98,11 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
 
     es.onerror = () => {
       if (onStatusChange) onStatusChange('SSE unterbrochen, Polling läuft weiter…')
-      eventSource = null
+      // Verbindungsabbrüche wiederholt der Browser selbst, nach einem HTTP-Fehler gibt er auf
+      if (es.readyState === EventSource.CLOSED) {
+        clearTimeout(retryTimer)
+        retryTimer = setTimeout(() => connectSSE(tenant), 3000)
+      }
     }
   }
 
@@ -140,6 +148,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
     fetchStatusHistory,
     close: () => {
       clearInterval(timer)
+      clearTimeout(retryTimer)
       if (eventSource) {
         eventSource.close()
         eventSource = null
