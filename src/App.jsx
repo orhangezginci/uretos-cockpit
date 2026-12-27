@@ -33,16 +33,14 @@ import { createTileHighlight } from './scene/tileHighlight'
 import { createCrewArea } from './scene/crewArea'
 import { createHallOutline } from './scene/hallOutline'
 import {
-  FOOTPRINT, BOX_FOOTPRINT, cellToWorld, worldToCell, cellsOf, isAreaFree, findFreeCell,
+  FOOTPRINT, cellToWorld, worldToCell, cellsOf, isAreaFree,
 } from './scene/layoutGrid'
+import { placeNewItems } from './scene/defaultLayout'
 import './App.css'
 
 const TENANT_ID = 'schwarzwald-metallwaren'
 const FLOOR_Y = 0.02      // Maschinen stehen auf dem Boden
 const LIFT = 0.35         // so weit wird eine Maschine beim Ziehen angehoben
-const BOX_ROW = -3        // Connector-Boxen hinten
-const BOX_STEP_COLS = 8   // Abstand zwischen Boxen (in Zellen)
-const PER_ROW = 4         // Maschinen pro Reihe und Box
 
 // Maschinen-ID aus einem (Kind-)Mesh ermitteln (rootMesh.metadata.machineId)
 function machineIdOf(node) {
@@ -563,43 +561,24 @@ export default function App() {
     const scene = sceneRef.current
     if (!scene || machines.length === 0) return
     const items = renderedItemsRef.current
-    const savedLayout = loadLayout()
 
-    // 1. Boxen hinten, mittig um Spalte 0
-    const uniqueBoxes = [...new Set(machines.map((m) => m.box_id).filter(Boolean))]
-    uniqueBoxes.forEach((boxId, boxIdx) => {
-      if (items.boxes[boxId]) return
-      const want = { col: Math.round((boxIdx - (uniqueBoxes.length - 1) / 2) * BOX_STEP_COLS), row: BOX_ROW }
-      const cell = findFreeCell(items, want.col, want.row, BOX_FOOTPRINT) || want
-      const w = cellToWorld(cell.col, cell.row)
-      const mesh = buildConnectorBox(scene, boxId, w.x, w.z)
-      items.boxes[boxId] = { mesh, x: w.x, z: w.z, col: cell.col, row: cell.row }
+    // Live-Update: Status, Display, Signalturm
+    machines.forEach((m) => {
+      const mesh = items.machines[m.machine_id]?.mesh
+      if (mesh) applyMachineInfo(mesh, m)
     })
 
-    // 2. Maschinen: Standardplatz im 2-Zellen-Raster unter der Box, sonst gespeicherte Zelle
-    machines.forEach((m) => {
-      const id = m.machine_id
-      const existing = items.machines[id]
-      if (existing) {
-        if (existing.mesh) applyMachineInfo(existing.mesh, m) // Live-Update: Status, Display, Signalturm
-        return
-      }
-
-      const fallbackBox = { x: 0, z: BOX_ROW * GRID_CELL, col: 0, row: BOX_ROW }
-      const box = items.boxes[m.box_id] || fallbackBox
-      const siblings = machines.filter((x) => x.box_id === m.box_id)
-      const localIdx = Math.max(0, siblings.findIndex((x) => x.machine_id === id))
-      const perRow = Math.min(siblings.length, PER_ROW)
-      const defCol = box.col + Math.round(((localIdx % PER_ROW) - (perRow - 1) / 2) * 2)
-      const defRow = box.row + 2 + Math.floor(localIdx / PER_ROW) * 2
-
-      const saved = savedLayout[id]
-      const want = saved ? { col: saved.col, row: saved.row } : { col: defCol, row: defRow }
-      const cell = findFreeCell(items, want.col, want.row, FOOTPRINT) || want
-
-      // Eintrag sofort anlegen: reserviert die Zelle und verhindert Doppel-Spawn während des Ladens
-      const item = { mesh: null, col: cell.col, row: cell.row, box, localIdx }
-      items.machines[id] = item
+    // Die Box steht nur in der Übersicht. Telemetrie kann vorher eintreffen, dann noch nicht platzieren.
+    const known = machines.filter((m) => m.box_id !== undefined)
+    // Reserviert die Zellen sofort und verhindert Doppel-Spawn während des Ladens
+    const { boxIds, machineIds } = placeNewItems(items, known, loadLayout())
+    boxIds.forEach((id) => {
+      const box = items.boxes[id]
+      box.mesh = buildConnectorBox(scene, id, box.x, box.z)
+    })
+    machineIds.forEach((id) => {
+      const item = items.machines[id]
+      const m = known.find((x) => x.machine_id === id)
 
       loadMachineVisual(scene, id, normalizeMachine(m).status).then(({ rootMesh }) => {
         if (sceneRef.current !== scene) { rootMesh.dispose(); return }

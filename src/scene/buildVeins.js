@@ -1,8 +1,10 @@
 import { MeshBuilder, Mesh, Vector3, Color3, StandardMaterial } from '@babylonjs/core'
+import { GRID_CELL } from './buildEnvironment'
 
 const VEIN_Y = 0.04          // knapp über der Bodenplatte (Boden liegt bei y ≈ 0)
 const CORNER_RADIUS = 0.6
 const CHEV_SPACING = 1.7
+const FAR_ROWS = 2.5          // ab diesem Abstand (in Zellen) steht eine andere Reihe dazwischen
 
 function roundedPath(points, radius, segments = 6) {
   if (points.length < 3) return points
@@ -33,7 +35,11 @@ function roundedPath(points, radius, segments = 6) {
 export function drawFloorVein(scene, machineId, from, to, branchIndex = 0) {
   const dirZ = Math.sign(to.z - from.z) || 1
   const distZ = Math.abs(to.z - from.z)
-  const peelDist = Math.min(0.9 + branchIndex * 0.7, Math.max(1.1, distZ * 0.7))
+  // Hintere Reihen: durch die Gasse vor der Box und erst direkt vor der Maschine abzweigen,
+  // damit die Linie nicht unter den Maschinen davor verläuft
+  const peelDist = distZ > FAR_ROWS * GRID_CELL
+    ? distZ - GRID_CELL
+    : Math.min(0.9 + branchIndex * 0.7, Math.max(1.1, distZ * 0.7))
   const peelZ = from.z + dirZ * peelDist
 
   let waypoints
