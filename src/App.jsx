@@ -329,7 +329,8 @@ export default function App() {
     // Maschine (und getroffenes Teil) unter dem Cursor; ein Körper davor verdeckt dahinterliegende
     const pickFront = () => {
       const nearest = (test) => {
-        const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && test(m))
+        // Mit eigenem Filter prüft Babylon auch ausgeblendete Meshes, darum isEnabled
+        const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m.isPickable && m.isEnabled() && test(m))
         return pick?.hit ? pick : null
       }
       // Die Schiene ist nur ein Griff: sie verdeckt weder Statuen noch Maschinen
