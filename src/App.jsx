@@ -40,6 +40,7 @@ import {
 } from './scene/layoutGrid'
 import CrewHud from './components/CrewHud'
 import MachineLevelRow from './components/MachineLevelRow'
+import StatusTimeline from './components/StatusTimeline'
 import { placeNewItems } from './scene/defaultLayout'
 import './App.css'
 
@@ -104,7 +105,6 @@ export default function App() {
   const [historyData, setHistoryData] = useState(null)
   const [hudOpen, setHudOpen] = useState(true)
   const [hudData, setHudData] = useState(null)
-  const [hudStatusHistory, setHudStatusHistory] = useState([])
   const [historyStatusHistory, setHistoryStatusHistory] = useState([])
   const [layoutMode, setLayoutMode] = useState(false)
   const [showCrew, setShowCrew] = useState(false)
@@ -949,36 +949,6 @@ export default function App() {
     }
   }, [hudOpen, hudData, focusId])
 
-  // Status-Historie laden für Status-Bar
-  useEffect(() => {
-    if (!hudOpen || !focusId) return
-    let cancelled = false
-    ;(async () => {
-      try {
-        if (!streamRef.current) {
-          console.warn('[Status History] Stream nicht bereit, Warte…')
-          return
-        }
-        const m = machinesRef.current.find((x) => x.machine_id === focusId)
-        if (!m) {
-          console.warn('[Status History] Maschine nicht gefunden:', focusId)
-          return
-        }
-        const data = await streamRef.current.fetchStatusHistory(m.machine_id, 60)
-        if (!cancelled) {
-          const history = data.history || []
-          setHudStatusHistory([...history].sort((a, b) => new Date(a.time) - new Date(b.time)))
-        }
-      } catch (e) {
-        console.error('[Status History] Fehler:', e)
-        if (!cancelled) setHudStatusHistory([])
-      }
-    })()
-    return () => { cancelled = true }
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusId, hudOpen, streamReady])
-
   const crewDetail = crew.find((m) => m.member_id === crewDetailId)
   const machineNameOf = (id) => {
     const raw = machines.find((m) => m.machine_id === id)
@@ -1195,24 +1165,8 @@ export default function App() {
       {focusId && hudOpen && hudData && (
         <div className="hud-overlay">
           <div className="hud-title">{machines.find((m) => m.machine_id === focusId)?.name ?? focusId}</div>
+          <StatusTimeline machineId={focusId} load={(id, hours) => streamRef.current.fetchStatusPeriods(id, hours)} />
           <div className="hud-charts">
-            {/* Status-Historie als kompakte horizontale Bar */}
-            <div className="hud-status-bar">
-              <div className="hud-chart-label">Status-Historie</div>
-              <div className="hud-status-segments">
-                {hudStatusHistory.map((entry, i) => {
-                  const st = entry.status || 'unknown'
-                  const cls = ['ok','warning','error'].includes(st) ? st : 'unknown'
-                  return (
-                    <div
-                      key={i}
-                      className={`hud-status-segment hud-status-${cls}`}
-                      title={`${st.charAt(0).toUpperCase() + st.slice(1)} ${entry.time ? new Date(entry.time).toLocaleTimeString('de-DE', {hour:'2-digit', minute:'2-digit'}) : ''}`}
-                    />
-                  )
-                })}
-              </div>
-            </div>
             <div className="hud-chart">
               <canvas id="hud-itemstate-chart"></canvas>
               <div className="hud-chart-label">ItemState</div>

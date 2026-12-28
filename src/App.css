@@ -444,32 +444,25 @@ html, body, #root, .app-container {
   letter-spacing: 0.3px;
 }
 
-/* Status-Historie Bar im HUD */
-.hud-status-bar {
-  min-width: 200px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-}
-.hud-status-segments {
-  display: flex;
-  gap: 1px;
+/* Status der letzten 24 h im HUD: zeitgetreu, Abweichungen liegen über „ok“ und bleiben auch kurz sichtbar */
+.status-timeline { font-size: 0.7rem; color: #c9d1d9; }
+.status-timeline-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 4px; }
+.status-timeline-head .failed { color: #f85149; }
+.status-timeline-bar {
+  position: relative;
   height: 20px;
-  border: 1px solid #1a2634;
   border-radius: 4px;
   overflow: hidden;
-  background: #0a0e12;
+  background: #1a2634;
 }
-.hud-status-segment {
-  flex: 0 0 auto;
-  width: 10px;
-  height: 100%;
-}
-.hud-status-ok { background: #3fb950; }
-.hud-status-warning { background: #d29922; }
-.hud-status-error { background: #f85149; }
-.hud-status-unknown { background: #556; }
+.status-timeline-bar i { position: absolute; top: 0; bottom: 0; min-width: 4px; }
+.status-timeline-bar i.ok { background: #2f8f41; min-width: 0; }
+.status-timeline-bar i.unknown { background: #58a6ff; min-width: 0; }
+.status-timeline-bar i.no_data { background: #aeb8c2; z-index: 1; }
+.status-timeline-bar i.warning { background: #e3b341; z-index: 2; }
+.status-timeline-bar i.error { background: #f85149; z-index: 3; }
+.status-timeline-bar i.hovered { filter: brightness(1.3); }
+.status-timeline-axis { display: flex; justify-content: space-between; margin-top: 3px; color: #8b949e; font-size: 0.65rem; }
 
 /* Durchsatz Live-Zahl */
 .hud-throughput {

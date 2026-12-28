@@ -138,6 +138,19 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
   // Initialer Aufruf
   fetchOverview()
 
+  // Status als lückenlose Zeiträume bis jetzt; null = nicht geladen
+  async function fetchStatusPeriods(machineId, hours) {
+    try {
+      const res = await fetch(
+        `${API_BASE}/shopfloor/machines/${encodeURIComponent(machineId)}/status?tenant_id=${encodeURIComponent(tenantId)}&limit=1&hours=${hours}`
+      )
+      return res.ok ? (await res.json()).periods ?? null : null
+    } catch (err) {
+      console.error('[Status Periods Error]', err)
+      return null
+    }
+  }
+
   // Polling Intervall starten (für Übersicht/Boxenliste)
   timer = setInterval(fetchOverview, intervalMs)
 
@@ -148,6 +161,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
   return {
     fetchTelemetryHistory,
     fetchStatusHistory,
+    fetchStatusPeriods,
     close: () => {
       clearInterval(timer)
       clearTimeout(retryTimer)
