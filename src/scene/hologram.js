@@ -5,8 +5,8 @@ const H = 640 // Für den zusätzlichen Telemetrie- & Aktionsblock leicht erhöh
 const SIZE_W = 4.2
 const SIZE_H = SIZE_W * (H / W)
 
-const STATUS_COLORS = { ok: '#3fb950', warning: '#e3b341', error: '#f85149', unknown: '#58a6ff' }
-const STATUS_LABELS = { ok: 'OK', warning: 'WARNUNG', error: 'STÖRUNG', unknown: 'KEIN STATUS' }
+const STATUS_COLORS = { ok: '#3fb950', warning: '#e3b341', error: '#f85149', unknown: '#58a6ff', offline: '#7d8791' }
+const STATUS_LABELS = { ok: 'OK', warning: 'WARNUNG', error: 'STÖRUNG', unknown: 'KEIN STATUS', offline: 'OFFLINE' }
 const FONT = 'monospace'
 
 const clamp01 = (x) => Math.min(1, Math.max(0, x))
@@ -131,7 +131,9 @@ export function createHologram(scene, glowLayer) {
       ['Hersteller / Modell', [info.manufacturer, info.model].filter(Boolean).join(' · ') || null],
       ['Seriennr.', info.serial_number],
       ['Box', info.box],
-      ['Status seit', info.since],
+      ...(info.offline
+        ? [['Zuletzt gesehen', info.last_seen ?? 'unbekannt'], ['Letzter Status', info.last_status]]
+        : [['Status seit', info.since]]),
     ]
     ctx.font = `20px ${FONT}`
     rows.forEach(([k, v], i) => {
@@ -159,9 +161,9 @@ export function createHologram(scene, glowLayer) {
     ctx.fillText('SPINDELLAST (LIVE)', 64, ty + 22)
     ctx.fillText('VORSCHUB-OVERRIDE', W / 2 + 20, ty + 22)
 
-    ctx.fillStyle = '#0ce9ff'; ctx.font = `bold 26px ${FONT}`
-    ctx.fillText(`${info.spindle_load ?? '42'} %`, 64, ty + 54)
-    ctx.fillText(`${info.feed_rate ?? '100'} %`, W / 2 + 20, ty + 54)
+    ctx.fillStyle = info.offline ? '#6f93a6' : '#0ce9ff'; ctx.font = `bold 26px ${FONT}`
+    ctx.fillText(info.offline ? '—' : `${info.spindle_load ?? '42'} %`, 64, ty + 54)
+    ctx.fillText(info.offline ? '—' : `${info.feed_rate ?? '100'} %`, W / 2 + 20, ty + 54)
 
     // --- OPERATIVE AKTIONS-BUTTONS ---
     const btnY = 440, btnW = 210, btnH = 54

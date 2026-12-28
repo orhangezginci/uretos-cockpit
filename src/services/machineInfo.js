@@ -15,6 +15,7 @@ export const STATUS_META = {
   warning: { label: 'Warnung', cls: 'warning' },
   error: { label: 'Störung', cls: 'error' },
   unknown: { label: 'Kein Status', cls: 'unknown' },
+  offline: { label: 'Offline', cls: 'offline' },
 }
 
 // ItemState (OPC 40001-1 MachineryItemState) → lesbare Labels
@@ -37,7 +38,10 @@ export function normalizeMachine(m = {}) {
   const meta = asDict(first(m.metadata, m.metadata_json, m.meta))
   const tel = asDict(first(m.telemetry, m.telemetry_json, m.meta && m.meta.telemetry))
   const id = first(m.machine_id, meta.machine_id)
-  const status = ['ok', 'warning', 'error'].includes(m.status) ? m.status : 'unknown'
+  const reported = ['ok', 'warning', 'error'].includes(m.status) ? m.status : 'unknown'
+  const reportedError = reported === 'ok' ? null : first(m.error_code, tel.error_code)
+  // Nur false heißt offline; null = die BFF kann es gerade nicht beurteilen, dann gilt der letzte Status
+  const offline = m.online === false
   const itemState = first(m.machinery_item_state, tel.machinery_item_state, 'unknown')
   const opMode = first(m.machinery_operation_mode, tel.machinery_operation_mode, 'unknown')
   return {
@@ -49,8 +53,11 @@ export function normalizeMachine(m = {}) {
     machine_type: first(m.machine_type, meta.machine_type),
     endpoint_url: first(m.endpoint_url, meta.endpoint_url),
     box: first(m.box_id, m.hardware_id),
-    status,
-    error_code: status === 'ok' ? null : first(m.error_code, tel.error_code),
+    status: offline ? 'offline' : reported,
+    error_code: offline ? null : reportedError,
+    offline,
+    last_seen: offline ? formatSince(m.last_seen_at) : null, // null = seit dem Start der BFF nicht gesehen
+    last_status: [STATUS_META[reported].label, reportedError].filter(Boolean).join(' · '),
     status_at: first(m.status_at, m.timestamp, m.at, tel.status_at),
     // OPC UA Zustandsmaschinen-Werte (aus Telemetrie)
     machinery_item_state: itemState,

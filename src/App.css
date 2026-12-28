@@ -267,6 +267,16 @@ html, body, #root, .app-container {
 .mc-chip.warning { background: #e3b341; }
 .mc-chip.error { background: #f85149; }
 .mc-chip.unknown { background: #58a6ff; }
+.mc-chip.offline { background: #7d8791; }
+
+.mc-offline {
+  margin-top: 0.4rem;
+  padding: 0.3rem 0.4rem;
+  color: #c9d1d9;
+  background: rgba(125, 135, 145, 0.14);
+  border-left: 2px solid #7d8791;
+  border-radius: 2px;
+}
 
 .mc-error {
   margin-top: 0.4rem;
@@ -323,6 +333,8 @@ html, body, #root, .app-container {
   border-left: 2px solid #e3b341;
   border-radius: 2px;
 }
+
+.mc-row.stale span:last-child { color: #6e7681; }
 
 .mc-close {
   background: none;

@@ -174,7 +174,7 @@ export function createFocusController({ scene, camera, glowLayer, getItems, getI
       }
 
       holo.update(clamp01((f.fx - 0.35) / 0.65), f.screenPos, f.holoPos, t)
-      f.pulses?.update(t, e)
+      f.pulses?.update(t, f.item.mesh.metadata.status === 'offline' ? 0 : e) // offline fließen keine Daten
       f.ring.update(t, e, f.item.mesh.position)
 
       if (t - f.lastRefresh > REFRESH_SECONDS) { holo.draw(getInfo(f.id)); f.lastRefresh = t }

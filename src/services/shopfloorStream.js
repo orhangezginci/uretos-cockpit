@@ -73,6 +73,8 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
           // Telemetrie-Update für einzelne Maschine: flach in die Maschinenliste einbauen
           const m = {
             machine_id: data.machine_id,
+            online: true, // nicht erst mit der nächsten Übersicht
+            last_seen_at: data.timestamp,
             telemetry: data.telemetry,
             ...data.telemetry,
           }

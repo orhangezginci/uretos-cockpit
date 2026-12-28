@@ -71,6 +71,8 @@ function applyMachineInfo(mesh, raw) {
     machinery_operation_mode: info.machinery_operation_mode,
     temperature: info.temperature,
     parts_produced: info.parts_produced,
+    offline: info.offline,
+    last_seen: info.last_seen,
   })
 }
 
@@ -1026,11 +1028,12 @@ export default function App() {
           ['Modell', info.model],
           ['Seriennr.', info.serial_number],
           ['Box', info.box],
-          ['Zustand (ItemState)', info.machinery_item_state ?? '—'],
-          ['Betriebsart (OpMode)', info.machinery_operation_mode ?? '—'],
-          ['Temperatur', info.temperature !== undefined ? `${info.temperature.toFixed(1)} °C` : '—'],
-          ['Teile', info.parts_produced !== undefined ? info.parts_produced.toLocaleString('de-DE') : '—'],
-          ['Status seit', formatSince(info.status_at)],
+          // Offline sind das die letzten bekannten Werte: abgeblendet
+          ['Zustand (ItemState)', info.machinery_item_state ?? '—', info.offline],
+          ['Betriebsart (OpMode)', info.machinery_operation_mode ?? '—', info.offline],
+          ['Temperatur', info.temperature !== null ? `${info.temperature.toFixed(1)} °C` : '—', info.offline],
+          ['Teile', info.parts_produced !== null ? info.parts_produced.toLocaleString('de-DE') : '—', info.offline],
+          info.offline ? ['Letzter Status', info.last_status, true] : ['Status seit', formatSince(info.status_at)],
           ['Endpoint', info.endpoint_url],
         ]
         return (
@@ -1043,9 +1046,10 @@ export default function App() {
               )}
             </div>
             {info.error_code && <div className="mc-error">{info.error_code}</div>}
+            {info.offline && <div className="mc-offline">Keine Live-Daten · zuletzt gesehen {info.last_seen ?? 'unbekannt'}</div>}
             <div className="mc-rows">
-              {rows.map(([k, v]) => (
-                <div className="mc-row" key={k}><span>{k}</span><span>{v ?? '—'}</span></div>
+              {rows.map(([k, v, stale]) => (
+                <div className={`mc-row ${stale ? 'stale' : ''}`} key={k}><span>{k}</span><span>{v ?? '—'}</span></div>
               ))}
               <MachineLevelRow
                 key={`${info.machine_id}-${hover.pinned}`}
@@ -1110,7 +1114,7 @@ export default function App() {
 
       <div className="stream-badge">
         <span className={`dot ${streamStatus === 'connected' ? 'ok' : ''}`} />
-        Status: {streamStatus} | Live-Maschinen: {machines.length} | Crew: {crew.length}
+        Status: {streamStatus} | Live-Maschinen: {machines.filter((m) => m.online !== false).length} | Crew: {crew.length}
         {crewError && <span role="alert" style={{ color: '#f85149' }}>· Crew nicht geladen ({crewError})</span>}
       </div>
 

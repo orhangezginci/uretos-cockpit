@@ -1,13 +1,14 @@
 import { MeshBuilder, Color3, StandardMaterial, DynamicTexture, TransformNode } from '@babylonjs/core'
 
 // Optional überschreibbar über `materials`: whiteBody, darkBase, trim, metal, glassPanel
-// status: 'ok' | 'warning' | 'error' | 'unknown' (| 'idle') → Farbe/Verhalten des Signalturms
+// status: 'ok' | 'warning' | 'error' | 'unknown' | 'offline' (| 'idle') → Farbe/Verhalten des Signalturms
 const STATUS_LED = {
   ok: new Color3(0.18, 0.85, 0.38),
   warning: new Color3(0.92, 0.68, 0.14),
   error: new Color3(0.95, 0.28, 0.26),
   idle: new Color3(0.2, 0.6, 1.0),
   unknown: new Color3(0.2, 0.5, 0.9), // noch kein Status empfangen
+  offline: new Color3(0.42, 0.45, 0.48), // keine Live-Daten
 }
 
 const SCREEN_W = 256
@@ -177,6 +178,7 @@ const SCREEN_THEME = {
   warning: { label: 'WARNUNG', color: '#e3b341' },
   error: { label: 'STÖRUNG', color: '#f85149' },
   unknown: { label: 'KEIN STATUS', color: '#58a6ff' },
+  offline: { label: 'OFFLINE', color: '#7d8791' },
 }
 
 function wrapText(ctx, text, maxWidth, maxLines) {
@@ -202,7 +204,7 @@ export function setMachineStatus(root, status) {
   meta.beaconMat.diffuseColor = color.scale(0.5)
 }
 
-/** Bedienpult-Display neu zeichnen. info: { name, status, error_code, manufacturer, model, machinery_item_state, machinery_operation_mode, temperature, parts_produced } */
+/** Bedienpult-Display neu zeichnen. info: { name, status, error_code, manufacturer, model, machinery_item_state, machinery_operation_mode, temperature, parts_produced, offline, last_seen } */
 export function drawMachineScreen(root, info = {}) {
   const sc = root?.metadata?.screen
   if (!sc) return
@@ -224,6 +226,13 @@ export function drawMachineScreen(root, info = {}) {
   ctx.fillStyle = '#c9d6de'; ctx.font = '17px monospace'
   if (info.error_code && info.status !== 'ok') {
     wrapText(ctx, info.error_code, SCREEN_W - 20, 3).forEach((l, i) => ctx.fillText(l, 10, 96 + i * 22))
+  }
+
+  if (info.offline) { // alte Werte sähen hier wie aktuelle aus
+    ctx.fillText('Zuletzt gesehen:', 10, 100)
+    ctx.fillText(info.last_seen ?? 'unbekannt', 10, 124)
+    tex.update()
+    return
   }
 
   // OPC UA Zustandsmaschinen-Werte (ItemState, OpMode)
@@ -266,5 +275,6 @@ export function tickMachine(root, t) {
   if (meta.status === 'error') f = (t * 2.5) % 2 < 1 ? 1 : 0.12
   else if (meta.status === 'warning') f = 0.6 + 0.4 * Math.sin(t * 3)
   else if (meta.status === 'unknown') f = 0.45
+  else if (meta.status === 'offline') f = 0.6 // ruhiges Grau
   meta.beaconMat.emissiveColor = meta.beaconBase.scale(1.15 * f)
 }
