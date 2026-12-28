@@ -18,6 +18,19 @@ export const STATUS_META = {
   offline: { label: 'Offline', cls: 'offline' },
 }
 
+/** Was die Halle zeigt: der Status, bei gesunden Maschinen zusätzlich, ob sie gerade gerüstet werden oder stehen. */
+export const ACTIVITY_META = {
+  ...STATUS_META,
+  setup: { label: 'Rüsten', cls: 'setup' },
+  idle: { label: 'Steht', cls: 'idle' },
+}
+
+/** info = Ergebnis von normalizeMachine(). Ohne ItemState (noch keine Telemetrie) gilt nur der Status. */
+export function activityOf(info) {
+  if (info.status !== 'ok' || !['NotExecuting', 'OutOfService'].includes(info.machinery_item_state)) return info.status
+  return info.machinery_operation_mode === 'Setup' ? 'setup' : 'idle'
+}
+
 // ItemState (OPC 40001-1 MachineryItemState) → lesbare Labels
 export const ITEM_STATE_META = {
   Executing: { label: 'Ausführung', cls: 'ok' },

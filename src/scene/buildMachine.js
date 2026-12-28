@@ -1,12 +1,14 @@
 import { MeshBuilder, Color3, StandardMaterial, DynamicTexture, TransformNode } from '@babylonjs/core'
+import { createFloorLight } from './floorLight'
 
 // Optional überschreibbar über `materials`: whiteBody, darkBase, trim, metal, glassPanel
-// status: 'ok' | 'warning' | 'error' | 'unknown' | 'offline' (| 'idle') → Farbe/Verhalten des Signalturms
+// status: Aktivität aus activityOf(), 'ok' | 'setup' | 'idle' | 'warning' | 'error' | 'unknown' | 'offline' → Farbe/Verhalten des Signalturms
 const STATUS_LED = {
   ok: new Color3(0.18, 0.85, 0.38),
   warning: new Color3(0.92, 0.68, 0.14),
   error: new Color3(0.95, 0.28, 0.26),
-  idle: new Color3(0.2, 0.6, 1.0),
+  setup: new Color3(0.2, 0.42, 1.0),
+  idle: new Color3(0.5, 0.53, 0.58), // steht ohne Störung
   unknown: new Color3(0.2, 0.5, 0.9), // noch kein Status empfangen
   offline: new Color3(0.42, 0.45, 0.48), // keine Live-Daten
 }
@@ -164,6 +166,7 @@ export function buildCNCMachine(scene, machineId, materials = {}, status = 'ok')
     status,
     beaconMat,
     beaconBase: color,
+    floorLight: createFloorLight(scene, machineId, root),
     screen: { tex: screenTex, mat: screenMat, ctx: screenTex.getContext() },
   }
   drawMachineScreen(root, { status })
@@ -175,6 +178,8 @@ export function buildCNCMachine(scene, machineId, materials = {}, status = 'ok')
 
 const SCREEN_THEME = {
   ok: { label: 'BETRIEBSBEREIT', color: '#3fb950' },
+  setup: { label: 'RÜSTEN', color: '#6f95ff' },
+  idle: { label: 'STEHT', color: '#aeb8c2' },
   warning: { label: 'WARNUNG', color: '#e3b341' },
   error: { label: 'STÖRUNG', color: '#f85149' },
   unknown: { label: 'KEIN STATUS', color: '#58a6ff' },
@@ -194,7 +199,7 @@ function wrapText(ctx, text, maxWidth, maxLines) {
   return lines
 }
 
-/** Signalturm-Farbe setzen (z. B. wenn ein status_changed-Event eintrifft). */
+/** Farbe von Signalturm und Bodenlicht setzen (z. B. wenn ein status_changed-Event eintrifft). */
 export function setMachineStatus(root, status) {
   const meta = root?.metadata
   if (!meta?.beaconMat) return
@@ -202,6 +207,7 @@ export function setMachineStatus(root, status) {
   meta.status = status
   meta.beaconBase = color
   meta.beaconMat.diffuseColor = color.scale(0.5)
+  meta.floorLight.set(status)
 }
 
 /** Bedienpult-Display neu zeichnen. info: { name, status, error_code, manufacturer, model, machinery_item_state, machinery_operation_mode, temperature, parts_produced, offline, last_seen } */
@@ -277,4 +283,5 @@ export function tickMachine(root, t) {
   else if (meta.status === 'unknown') f = 0.45
   else if (meta.status === 'offline') f = 0.6 // ruhiges Grau
   meta.beaconMat.emissiveColor = meta.beaconBase.scale(1.15 * f)
+  meta.floorLight.tick(t)
 }

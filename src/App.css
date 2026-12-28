@@ -41,6 +41,17 @@ html, body, #root, .app-container {
   background-color: #3fb950;
   box-shadow: 0 0 8px #3fb950;
 }
+/* Was die Maschinen gerade tun, in den Farben von Signalturm und Bodenlicht */
+.hall-summary { display: flex; flex-wrap: wrap; gap: 2px 14px; margin-right: 6px; }
+.hall-summary > span { white-space: nowrap; }
+.hall-summary b { font-size: 1.05rem; }
+.hall-summary .ok { color: #3fb950; }
+.hall-summary .setup { color: #7d9fff; }
+.hall-summary .idle { color: #c9d1d9; }
+.hall-summary .warning { color: #e3b341; }
+.hall-summary .error { color: #f85149; }
+.hall-summary .offline, .hall-summary .unknown { color: #8b949e; }
+
 /* --- Layout-Modus --- */
 .stream-badge { top: 64px; }
 
@@ -268,6 +279,8 @@ html, body, #root, .app-container {
 .mc-chip.error { background: #f85149; }
 .mc-chip.unknown { background: #58a6ff; }
 .mc-chip.offline { background: #7d8791; }
+.mc-chip.setup { background: #6f95ff; }
+.mc-chip.idle { background: #aeb8c2; }
 
 .mc-offline {
   margin-top: 0.4rem;

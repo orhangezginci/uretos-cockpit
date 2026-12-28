@@ -27,7 +27,7 @@ import { buildEnvironment, GRID_CELL } from './scene/buildEnvironment'
 import { loadMachineVisual } from './scene/machineShapes'
 import { buildConnectorBox } from './scene/buildConnectorBox'
 import { setMachineStatus, drawMachineScreen, setScreenHover, tickMachine } from './scene/buildMachine'
-import { normalizeMachine, STATUS_META, ITEM_STATE_META, OP_MODE_META, formatSince } from './services/machineInfo'
+import { normalizeMachine, activityOf, ACTIVITY_META, ITEM_STATE_META, OP_MODE_META, formatSince } from './services/machineInfo'
 import { createFocusController } from './scene/focusMode'
 import { drawFloorVein } from './scene/buildVeins'
 import { createTileHighlight } from './scene/tileHighlight'
@@ -41,6 +41,7 @@ import {
 import CrewHud from './components/CrewHud'
 import MachineLevelRow from './components/MachineLevelRow'
 import StatusTimeline from './components/StatusTimeline'
+import HallSummary from './components/HallSummary'
 import { placeNewItems } from './scene/defaultLayout'
 import './App.css'
 
@@ -61,10 +62,11 @@ function machineIdOf(node) {
 // Live-Daten (Status, Fehlercode, Name …) auf Signalturm und Pult-Display anwenden
 function applyMachineInfo(mesh, raw) {
   const info = normalizeMachine(raw)
-  setMachineStatus(mesh, info.status)
+  const activity = activityOf(info)
+  setMachineStatus(mesh, activity)
   drawMachineScreen(mesh, {
     name: info.name,
-    status: info.status,
+    status: activity,
     error_code: info.error_code,
     manufacturer: info.manufacturer,
     model: info.model,
@@ -750,7 +752,7 @@ export default function App() {
       loadMachineVisual(scene, id, normalizeMachine(m).status).then(({ rootMesh }) => {
         if (sceneRef.current !== scene) { rootMesh.dispose(); return }
         rootMesh.metadata = { ...rootMesh.metadata, machineId: id }
-        rootMesh.getChildMeshes().forEach((c) => {
+        rootMesh.getChildMeshes().filter((c) => !c.metadata?.decor).forEach((c) => {
           c.isPickable = true // für Hover/Drag im Layout-Modus
           shadowRef.current?.addShadowCaster(c)
         })
@@ -990,7 +992,7 @@ export default function App() {
         const raw = machines.find((m) => m.machine_id === hover.id)
         if (!raw) return null
         const info = normalizeMachine(raw)
-        const meta = STATUS_META[info.status]
+        const meta = ACTIVITY_META[activityOf(info)]
         const closeCard = () => { hoverRef.current = null; setHover(null) }
         const rows = [
           ['Typ', info.machine_type],
@@ -1083,8 +1085,9 @@ export default function App() {
       {savedToast && <div className="toast-saved">✓ Position gespeichert</div>}
 
       <div className="stream-badge">
-        <span className={`dot ${streamStatus === 'connected' ? 'ok' : ''}`} />
-        Status: {streamStatus} | Live-Maschinen: {machines.filter((m) => m.online !== false).length} | Crew: {crew.length}
+        <span className={`dot ${/disconnected|nicht erreichbar|unterbrochen/.test(streamStatus) ? '' : 'ok'}`} />
+        <HallSummary machines={machines} />
+        <span>Crew: {crew.length} | Status: {streamStatus}</span>
         {crewError && <span role="alert" style={{ color: '#f85149' }}>· Crew nicht geladen ({crewError})</span>}
       </div>
 
