@@ -1,4 +1,5 @@
 import { MeshBuilder, StandardMaterial, DynamicTexture, Mesh, Color3 } from '@babylonjs/core'
+import { sinceLabel } from '../services/machineInfo'
 
 // Aus, solange kein Service die Befehle annimmt (/api/v1/machines/<id>/command gibt es noch nicht).
 // Vor dem Einschalten: focusMode.js liest die Klickposition aus pick.uv, das Feld gibt es in Babylon nicht.
@@ -9,8 +10,8 @@ const H = COMMANDS_ENABLED ? 640 : 480 // mit oder ohne Aktionsblock
 const SIZE_W = 4.2
 const SIZE_H = SIZE_W * (H / W)
 
-const STATUS_COLORS = { ok: '#3fb950', warning: '#e3b341', error: '#f85149', unknown: '#58a6ff', offline: '#7d8791' }
-const STATUS_LABELS = { ok: 'OK', warning: 'WARNUNG', error: 'STÖRUNG', unknown: 'KEIN STATUS', offline: 'OFFLINE' }
+const STATUS_COLORS = { ok: '#3fb950', setup: '#6f95ff', idle: '#aeb8c2', warning: '#e3b341', error: '#f85149', unknown: '#58a6ff', offline: '#7d8791' }
+const STATUS_LABELS = { ok: 'OK', setup: 'RÜSTEN', idle: 'STEHT', warning: 'WARNUNG', error: 'STÖRUNG', unknown: 'KEIN STATUS', offline: 'OFFLINE' }
 const FONT = 'monospace'
 
 const clamp01 = (x) => Math.min(1, Math.max(0, x))
@@ -68,10 +69,10 @@ export function createHologram(scene, glowLayer) {
 
   let activeHoverAction = null
 
-  /** info: normalizeMachine()-Objekt + Telemetrie & Button-States */
+  /** info: normalizeMachine()-Objekt + activity (activityOf) + Telemetrie & Button-States */
   function draw(info) {
     if (!info) return
-    const color = STATUS_COLORS[info.status] || STATUS_COLORS.unknown
+    const color = STATUS_COLORS[info.activity] || STATUS_COLORS.unknown
     ctx.clearRect(0, 0, W, H)
 
     // Glasfläche + Scanlines
@@ -103,7 +104,7 @@ export function createHologram(scene, glowLayer) {
     ctx.fillStyle = '#e6f7ff'
     ctx.fillText(fitText(ctx, info.name || '—', W - 48 - 240), 44, 59)
 
-    const label = STATUS_LABELS[info.status] || STATUS_LABELS.unknown
+    const label = STATUS_LABELS[info.activity] || STATUS_LABELS.unknown
     ctx.fillStyle = color
     roundRect(ctx, W - 44 - 200, 38, 200, 42, 8)
     ctx.fill()
@@ -136,7 +137,7 @@ export function createHologram(scene, glowLayer) {
       ['Box', info.box],
       ...(info.offline
         ? [['Zuletzt gesehen', info.last_seen ?? 'unbekannt'], ['Letzter Status', info.last_status]]
-        : [['Status seit', info.since]]),
+        : [[sinceLabel(info.activity), info.since]]),
     ]
     ctx.font = `20px ${FONT}`
     rows.forEach(([k, v], i) => {

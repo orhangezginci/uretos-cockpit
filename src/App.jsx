@@ -27,7 +27,7 @@ import { buildEnvironment, GRID_CELL } from './scene/buildEnvironment'
 import { loadMachineVisual } from './scene/machineShapes'
 import { buildConnectorBox } from './scene/buildConnectorBox'
 import { setMachineStatus, drawMachineScreen, setScreenHover, tickMachine } from './scene/buildMachine'
-import { normalizeMachine, activityOf, ACTIVITY_META, ITEM_STATE_META, OP_MODE_META, formatSince } from './services/machineInfo'
+import { normalizeMachine, activityOf, sinceLabel, ACTIVITY_META, ITEM_STATE_META, OP_MODE_META, formatSince } from './services/machineInfo'
 import { createFocusController } from './scene/focusMode'
 import { drawFloorVein } from './scene/buildVeins'
 import { createTileHighlight } from './scene/tileHighlight'
@@ -327,7 +327,7 @@ export default function App() {
         const raw = machinesRef.current.find((m) => m.machine_id === id)
         if (!raw) return null
         const info = normalizeMachine(raw)
-        return { ...info, since: formatSince(info.status_at) }
+        return { ...info, activity: activityOf(info), since: formatSince(info.status_at) }
       },
       onChange: (id) => setFocusId(id),
     })
@@ -992,7 +992,8 @@ export default function App() {
         const raw = machines.find((m) => m.machine_id === hover.id)
         if (!raw) return null
         const info = normalizeMachine(raw)
-        const meta = ACTIVITY_META[activityOf(info)]
+        const activity = activityOf(info)
+        const meta = ACTIVITY_META[activity]
         const closeCard = () => { hoverRef.current = null; setHover(null) }
         const rows = [
           ['Typ', info.machine_type],
@@ -1005,7 +1006,7 @@ export default function App() {
           ['Betriebsart (OpMode)', info.machinery_operation_mode ?? '—', info.offline],
           ['Temperatur', info.temperature !== null ? `${info.temperature.toFixed(1)} °C` : '—', info.offline],
           ['Teile', info.parts_produced !== null ? info.parts_produced.toLocaleString('de-DE') : '—', info.offline],
-          info.offline ? ['Letzter Status', info.last_status, true] : ['Status seit', formatSince(info.status_at)],
+          info.offline ? ['Letzter Status', info.last_status, true] : [sinceLabel(activity), formatSince(info.status_at)],
           ['Endpoint', info.endpoint_url],
         ]
         return (

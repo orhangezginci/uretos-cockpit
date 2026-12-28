@@ -31,6 +31,9 @@ export function activityOf(info) {
   return info.machinery_operation_mode === 'Setup' ? 'setup' : 'idle'
 }
 
+/** status_at ist der letzte Wechsel des Gerätestatus, nicht der Beginn von Rüsten oder Stillstand. */
+export const sinceLabel = (activity) => (activity === 'setup' || activity === 'idle' ? 'OK seit' : 'Status seit')
+
 // ItemState (OPC 40001-1 MachineryItemState) → lesbare Labels
 export const ITEM_STATE_META = {
   Executing: { label: 'Ausführung', cls: 'ok' },
