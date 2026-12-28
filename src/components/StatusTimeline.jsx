@@ -1,10 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
-import { STATUS_META } from '../services/machineInfo'
+import { ACTIVITY_META, activityOf } from '../services/machineInfo'
 
 const HOURS = 24
 const REFRESH_MS = 60000
 const HIT_PX = 5 // so nah am Mauszeiger zählt eine kurze Abweichung als getroffen
-const LABELS = { ...Object.fromEntries(Object.entries(STATUS_META).map(([k, m]) => [k, m.label])), no_data: 'Keine Daten' }
+const LABELS = { ...Object.fromEntries(Object.entries(ACTIVITY_META).map(([k, m]) => [k, m.label])), no_data: 'Keine Daten' }
+
+const NORMAL = ['ok', 'setup', 'idle'] // gehört zum Betrieb, keine Abweichung
+
+/** Zeiträume der BFF → was die Halle zeigen würde; gleiche Nachbarn werden eins (z. B. Störung, während die Maschine anhält). */
+function toActivities(periods) {
+  const result = []
+  for (const p of periods) {
+    const next = { from: Date.parse(p.from), to: Date.parse(p.to), activity: activityOf(p), error_code: p.error_code }
+    const last = result.at(-1)
+    if (last && last.activity === next.activity && last.error_code === next.error_code) last.to = next.to
+    else result.push(next)
+  }
+  return result
+}
 
 const clock = (ms) => new Date(ms).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' })
 const dayClock = (ms) =>
@@ -21,18 +35,18 @@ function duration(ms) {
 
 function describe(p, end) {
   const until = p.to === end ? 'jetzt' : dayClock(p.to)
-  return [LABELS[p.status] ?? p.status, p.error_code, `${dayClock(p.from)} – ${until}`, duration(p.to - p.from)].filter(Boolean).join(' · ')
+  return [LABELS[p.activity] ?? p.activity, p.error_code, `${dayClock(p.from)} – ${until}`, duration(p.to - p.from)].filter(Boolean).join(' · ')
 }
 
-// Summe je Abweichung, z. B. „Störung 12 min · Keine Daten 11 min“
+// Summe je Art außer „ok“, z. B. „Störung 12 min · Rüsten 40 min“
 function summarize(periods) {
-  const sums = ['error', 'warning', 'no_data'].map((status) => [
-    status, periods.filter((p) => p.status === status).reduce((sum, p) => sum + p.to - p.from, 0),
+  const sums = ['error', 'warning', 'setup', 'idle', 'no_data'].map((activity) => [
+    activity, periods.filter((p) => p.activity === activity).reduce((sum, p) => sum + p.to - p.from, 0),
   ])
   return sums.filter(([, ms]) => ms > 0).map(([s, ms]) => `${LABELS[s]} ${duration(ms)}`).join(' · ') || 'Keine Abweichungen'
 }
 
-/** Status der letzten 24 h, zeitgetreu. `load(machineId, hours)` liefert Zeiträume oder null, wenn das Laden scheitert. */
+/** Status der letzten 24 h mit Rüsten und Stillstand, zeitgetreu. `load(machineId, hours)` liefert Zeiträume oder null, wenn das Laden scheitert. */
 export default function StatusTimeline({ machineId, load }) {
   const [periods, setPeriods] = useState(undefined) // undefined = lädt noch, null = nicht geladen
   const [hovered, setHovered] = useState(null)
@@ -45,7 +59,7 @@ export default function StatusTimeline({ machineId, load }) {
       const data = await loadRef.current(machineId, HOURS)
       if (cancelled) return
       setHovered(null)
-      setPeriods(data?.length ? data.map((p) => ({ ...p, from: Date.parse(p.from), to: Date.parse(p.to) })) : null)
+      setPeriods(data?.length ? toActivities(data) : null)
     }
     setPeriods(undefined)
     refresh()
@@ -62,7 +76,7 @@ export default function StatusTimeline({ machineId, load }) {
     const at = start + ((e.clientX - rect.left) / rect.width) * (end - start)
     const tolerance = (HIT_PX / rect.width) * (end - start)
     const distance = (p) => Math.max(p.from - at, at - p.to, 0)
-    const near = periods.filter((p) => p.status !== 'ok' && distance(p) <= tolerance).sort((a, b) => distance(a) - distance(b))
+    const near = periods.filter((p) => !NORMAL.includes(p.activity) && distance(p) <= tolerance).sort((a, b) => distance(a) - distance(b))
     setHovered(near[0] ?? periods.find((p) => distance(p) === 0) ?? null)
   }
 
@@ -86,7 +100,7 @@ export default function StatusTimeline({ machineId, load }) {
         {periods?.map((p) => (
           <i
             key={p.from}
-            className={`${p.status} ${p === hovered ? 'hovered' : ''}`}
+            className={`${p.activity} ${p === hovered ? 'hovered' : ''}`}
             style={{ left: `min(${percent(p.from)}%, calc(100% - 4px))`, width: `${percent(p.to) - percent(p.from)}%` }}
           />
         ))}

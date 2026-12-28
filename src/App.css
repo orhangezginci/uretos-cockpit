@@ -471,7 +471,9 @@ html, body, #root, .app-container {
 .status-timeline-bar i { position: absolute; top: 0; bottom: 0; min-width: 4px; }
 .status-timeline-bar i.ok { background: #2f8f41; min-width: 0; }
 .status-timeline-bar i.unknown { background: #58a6ff; min-width: 0; }
-.status-timeline-bar i.no_data { background: #aeb8c2; z-index: 1; }
+.status-timeline-bar i.setup { background: #6f95ff; min-width: 0; }
+.status-timeline-bar i.idle { background: #aeb8c2; min-width: 0; }
+.status-timeline-bar i.no_data { background: repeating-linear-gradient(45deg, #4a5866 0 2px, #1a2634 2px 5px); z-index: 1; }
 .status-timeline-bar i.warning { background: #e3b341; z-index: 2; }
 .status-timeline-bar i.error { background: #f85149; z-index: 3; }
 .status-timeline-bar i.hovered { filter: brightness(1.3); }
