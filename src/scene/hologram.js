@@ -1,7 +1,11 @@
 import { MeshBuilder, StandardMaterial, DynamicTexture, Mesh, Color3 } from '@babylonjs/core'
 
+// Aus, solange kein Service die Befehle annimmt (/api/v1/machines/<id>/command gibt es noch nicht).
+// Vor dem Einschalten: focusMode.js liest die Klickposition aus pick.uv, das Feld gibt es in Babylon nicht.
+export const COMMANDS_ENABLED = false
+
 const W = 768
-const H = 640 // Für den zusätzlichen Telemetrie- & Aktionsblock leicht erhöht
+const H = COMMANDS_ENABLED ? 640 : 480 // mit oder ohne Aktionsblock
 const SIZE_W = 4.2
 const SIZE_H = SIZE_W * (H / W)
 
@@ -177,7 +181,7 @@ export function createHologram(scene, glowLayer) {
       { id: 'toggle_job', label: 'JOB START/PAUSE', x: 514, color: '#3fb950' },
     ]
 
-    buttons.forEach((b) => {
+    if (COMMANDS_ENABLED) buttons.forEach((b) => {
       const isHovered = !info.offline && activeHoverAction === b.id
       ctx.fillStyle = info.offline ? '#26343d' : isHovered ? '#ffffff' : b.color
       roundRect(ctx, b.x, btnY, btnW, btnH, 8)

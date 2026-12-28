@@ -1,5 +1,5 @@
 import { Vector3, PointerEventTypes } from '@babylonjs/core'
-import { createHologram } from './hologram'
+import { createHologram, COMMANDS_ENABLED } from './hologram'
 import { createDataPulses, createRing, setGroupVisibility, setBoxGlow, setEmissiveBoost } from './focusEffects'
 
 const FX_SECONDS = 1.0
@@ -82,7 +82,7 @@ export function createFocusController({ scene, camera, glowLayer, getItems, getI
 
   // Pointer-Observer für Klicks auf die Holo-Buttons im Fokus-Modus
   const pointerObserver = scene.onPointerObservable.add((info) => {
-    if (!focus || focus.fxTarget !== 1) return
+    if (!COMMANDS_ENABLED || !focus || focus.fxTarget !== 1) return
 
     if (info.type === PointerEventTypes.POINTERTAP) {
       const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m === holo.mesh)
