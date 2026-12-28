@@ -48,8 +48,7 @@ export function createHologram(scene, glowLayer) {
   const ctx = tex.getContext()
 
   const mat = new StandardMaterial('holo-mat', scene)
-  mat.diffuseTexture = tex
-  mat.emissiveTexture = tex
+  mat.emissiveTexture = tex // nicht auch als diffuseTexture: beide werden multipliziert, Grautöne wären kaum lesbar
   mat.opacityTexture = tex
   mat.disableLighting = true
   mat.backFaceCulling = false
@@ -73,7 +72,7 @@ export function createHologram(scene, glowLayer) {
 
     // Glasfläche + Scanlines
     roundRect(ctx, 6, 6, W - 12, H - 12, 18)
-    ctx.fillStyle = 'rgba(3,22,32,0.88)'
+    ctx.fillStyle = 'rgba(3,22,32,0.98)'
     ctx.fill()
     ctx.fillStyle = 'rgba(0,0,0,0.14)'
     for (let y = 8; y < H - 8; y += 4) ctx.fillRect(8, y, W - 16, 1)
@@ -138,7 +137,7 @@ export function createHologram(scene, glowLayer) {
     ctx.font = `20px ${FONT}`
     rows.forEach(([k, v], i) => {
       const ry = y + 8 + i * 32
-      ctx.fillStyle = '#6f93a6'
+      ctx.fillStyle = '#8fb3c6'
       ctx.textAlign = 'left'
       ctx.fillText(k, 44, ry)
       ctx.fillStyle = '#e6f7ff'
@@ -157,13 +156,18 @@ export function createHologram(scene, glowLayer) {
     ctx.lineWidth = 1.5
     ctx.stroke()
 
-    ctx.fillStyle = '#6f93a6'; ctx.font = `15px ${FONT}`
-    ctx.fillText('SPINDELLAST (LIVE)', 64, ty + 22)
-    ctx.fillText('VORSCHUB-OVERRIDE', W / 2 + 20, ty + 22)
-
-    ctx.fillStyle = info.offline ? '#6f93a6' : '#0ce9ff'; ctx.font = `bold 26px ${FONT}`
-    ctx.fillText(info.offline ? '—' : `${info.spindle_load ?? '42'} %`, 64, ty + 54)
-    ctx.fillText(info.offline ? '—' : `${info.feed_rate ?? '100'} %`, W / 2 + 20, ty + 54)
+    const values = [
+      ['TEMPERATUR', typeof info.temperature === 'number' ? `${info.temperature.toFixed(1)} °C` : null],
+      ['TEILE', info.parts_produced?.toLocaleString('de-DE')],
+      ['SPINDEL', { true: 'dreht', false: 'steht' }[info.spindle_rotating]],
+    ]
+    values.forEach(([k, v], i) => {
+      const x = 64 + i * 225
+      ctx.fillStyle = '#8fb3c6'; ctx.font = `19px ${FONT}`
+      ctx.fillText(k, x, ty + 22)
+      ctx.fillStyle = info.offline ? '#8fb3c6' : '#0ce9ff'; ctx.font = `bold 26px ${FONT}`
+      ctx.fillText((!info.offline && v) || '—', x, ty + 54)
+    })
 
     // --- OPERATIVE AKTIONS-BUTTONS ---
     const btnY = 440, btnW = 210, btnH = 54
@@ -174,8 +178,8 @@ export function createHologram(scene, glowLayer) {
     ]
 
     buttons.forEach((b) => {
-      const isHovered = activeHoverAction === b.id
-      ctx.fillStyle = isHovered ? '#ffffff' : b.color
+      const isHovered = !info.offline && activeHoverAction === b.id
+      ctx.fillStyle = info.offline ? '#26343d' : isHovered ? '#ffffff' : b.color
       roundRect(ctx, b.x, btnY, btnW, btnH, 8)
       ctx.fill()
 
@@ -185,7 +189,7 @@ export function createHologram(scene, glowLayer) {
         ctx.stroke()
       }
 
-      ctx.fillStyle = '#031219'
+      ctx.fillStyle = info.offline ? '#7d8791' : '#031219'
       ctx.font = `bold 18px ${FONT}`
       ctx.textAlign = 'center'
       ctx.fillText(b.label, b.x + btnW / 2, btnY + btnH / 2 + 1)
@@ -208,7 +212,7 @@ export function createHologram(scene, glowLayer) {
     const mv = easeOut(clamp01(p))
     mesh.position.set(from.x + (to.x - from.x) * mv, from.y + (to.y - from.y) * mv, from.z + (to.z - from.z) * mv)
     mesh.scaling.set(0.08 + 0.92 * wp, 0.02 + 0.98 * hp, 1)
-    mat.alpha = 0.94 + 0.06 * Math.sin(t * 23)
+    mat.alpha = 0.98 + 0.02 * Math.sin(t * 23)
   }
 
   function setHoverAction(actionId) {

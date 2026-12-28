@@ -88,7 +88,7 @@ export function createFocusController({ scene, camera, glowLayer, getItems, getI
       const pick = scene.pick(scene.pointerX, scene.pointerY, (m) => m === holo.mesh)
       if (pick?.hit && pick.uv) {
         const action = getActionFromUV(pick.uv)
-        if (action) {
+        if (action && !getInfo(focus.id)?.offline) {
           dispatchMachineCommand(focus.id, action)
           holo.draw(getInfo(focus.id))
         }

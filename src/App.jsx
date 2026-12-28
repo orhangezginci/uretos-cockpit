@@ -241,7 +241,7 @@ export default function App() {
     shadowGenerator.blurKernel = 16
     shadowRef.current = shadowGenerator
 
-    const glowLayer = new GlowLayer('glow', scene)
+    const glowLayer = new GlowLayer('glow', scene, { renderingGroupId: 0 }) // unter dem Leitstand-Display, nicht darüber
     glowLayer.intensity = 0.55
 
     const pipeline = new DefaultRenderingPipeline('pipeline', true, scene, [camera])
