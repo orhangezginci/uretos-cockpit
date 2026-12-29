@@ -43,9 +43,9 @@ import MachineLevelRow from './components/MachineLevelRow'
 import StatusTimeline from './components/StatusTimeline'
 import HallSummary from './components/HallSummary'
 import { placeNewItems } from './scene/defaultLayout'
+import { TENANT_ID } from './config'
 import './App.css'
 
-const TENANT_ID = 'schwarzwald-metallwaren'
 const FLOOR_Y = 0.02      // Maschinen stehen auf dem Boden
 const LIFT = 0.35         // so weit wird eine Maschine beim Ziehen angehoben
 const DRAG_START_PX = 6   // erst ab hier wird aus einem Klick auf eine Statue ein Ziehen

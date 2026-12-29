@@ -1,4 +1,5 @@
-const API_BASE = 'http://localhost:8888/api/v1'
+import { API_BASE } from '../config'
+
 const RETRY_MS = 5000
 
 /** Rollennamen aus der Werteliste: { role_id: Name } */

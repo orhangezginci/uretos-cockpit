@@ -1,13 +1,12 @@
 import { Vector3, PointerEventTypes } from '@babylonjs/core'
 import { createHologram, COMMANDS_ENABLED } from './hologram'
 import { createDataPulses, createRing, setGroupVisibility, setBoxGlow, setEmissiveBoost } from './focusEffects'
+import { API_BASE } from '../config'
 
 const FX_SECONDS = 1.0
 const CAM_SECONDS = 1.2
 const DIM = 0.78
 const REFRESH_SECONDS = 5
-
-const API_BASE = 'http://localhost:8888/api/v1'
 
 const clamp01 = (x) => Math.min(1, Math.max(0, x))
 const ease = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2)

@@ -1,6 +1,6 @@
-export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusChange, { onCrewEvent, onConnected, intervalMs = 5000 } = {}) {
-  const API_BASE = "http://localhost:8888/api/v1"
+import { API_BASE } from '../config'
 
+export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusChange, { onCrewEvent, onConnected, intervalMs = 5000 } = {}) {
   let eventSource = null
   let timer = null
   let retryTimer = null
