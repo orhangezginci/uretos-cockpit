@@ -1,14 +1,15 @@
-import { API_BASE } from '../config'
+import { apiFetch, openStream, renewSession } from './session'
 
 export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusChange, { onCrewEvent, onConnected, intervalMs = 5000 } = {}) {
   let eventSource = null
   let timer = null
   let retryTimer = null
+  let closed = false
 
   async function fetchOverview() {
     try {
       if (onStatusChange) onStatusChange('lade...')
-      const res = await fetch(`${API_BASE}/shopfloor?tenant_id=${encodeURIComponent(tenantId)}`)
+      const res = await apiFetch('/shopfloor', { tenantId })
 
       if (!res.ok) {
         if (onStatusChange) onStatusChange(`HTTP ${res.status}`)
@@ -53,7 +54,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
       eventSource = null
     }
 
-    const es = new EventSource(`${API_BASE}/shopfloor/stream?tenant_id=${encodeURIComponent(tenant)}`)
+    const es = openStream()
     eventSource = es
 
     es.addEventListener('connected', () => {
@@ -103,7 +104,10 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
       // Verbindungsabbrüche wiederholt der Browser selbst, nach einem HTTP-Fehler gibt er auf
       if (es.readyState === EventSource.CLOSED) {
         clearTimeout(retryTimer)
-        retryTimer = setTimeout(() => connectSSE(tenant), 3000)
+        retryTimer = setTimeout(async () => {
+          await renewSession().catch(() => {}) // vielleicht ist nur die Sitzung abgelaufen
+          if (!closed) connectSSE(tenant)
+        }, 3000)
       }
     }
   }
@@ -111,9 +115,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
   // History abfragen (TimescaleDB via BFF)
   async function fetchTelemetryHistory(machineId, limit = 100) {
     try {
-      const res = await fetch(
-        `${API_BASE}/shopfloor/machines/${encodeURIComponent(machineId)}/telemetry?tenant_id=${encodeURIComponent(tenantId)}&limit=${limit}`
-      )
+      const res = await apiFetch(`/shopfloor/machines/${encodeURIComponent(machineId)}/telemetry?limit=${limit}`, { tenantId })
       if (!res.ok) return { history: [], item_state_distribution: {}, op_mode_distribution: {} }
       return await res.json()
     } catch (err) {
@@ -124,9 +126,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
 
   async function fetchStatusHistory(machineId, limit = 100) {
     try {
-      const res = await fetch(
-        `${API_BASE}/shopfloor/machines/${encodeURIComponent(machineId)}/status?tenant_id=${encodeURIComponent(tenantId)}&limit=${limit}`
-      )
+      const res = await apiFetch(`/shopfloor/machines/${encodeURIComponent(machineId)}/status?limit=${limit}`, { tenantId })
       if (!res.ok) return { history: [] }
       return await res.json()
     } catch (err) {
@@ -141,9 +141,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
   // Status als lückenlose Zeiträume bis jetzt; null = nicht geladen
   async function fetchStatusPeriods(machineId, hours) {
     try {
-      const res = await fetch(
-        `${API_BASE}/shopfloor/machines/${encodeURIComponent(machineId)}/status?tenant_id=${encodeURIComponent(tenantId)}&limit=1&hours=${hours}`
-      )
+      const res = await apiFetch(`/shopfloor/machines/${encodeURIComponent(machineId)}/status?limit=1&hours=${hours}`, { tenantId })
       return res.ok ? (await res.json()).periods ?? null : null
     } catch (err) {
       console.error('[Status Periods Error]', err)
@@ -163,6 +161,7 @@ export function subscribeShopfloorStream(tenantId, onMachinesUpdated, onStatusCh
     fetchStatusHistory,
     fetchStatusPeriods,
     close: () => {
+      closed = true
       clearInterval(timer)
       clearTimeout(retryTimer)
       if (eventSource) {

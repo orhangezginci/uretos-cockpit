@@ -1,10 +1,10 @@
-import { API_BASE } from '../config'
+import { apiFetch } from './session'
 
 const RETRY_MS = 5000
 
 /** Rollennamen aus der Werteliste: { role_id: Name } */
 export async function loadRoleNames() {
-  const res = await fetch(`${API_BASE}/shopfloor/lov?lov_type=crew_role&lang=de`)
+  const res = await apiFetch('/shopfloor/lov?lov_type=crew_role&lang=de')
   if (!res.ok) throw new Error(`HTTP ${res.status}`)
   const { items } = await res.json()
   return Object.fromEntries(items.map(({ id, value }) => [id, value]))
@@ -59,7 +59,7 @@ export function createCrewFeed(tenantId, onCrew, onError) {
     const thisLoad = ++latestLoad
     eventsWhileLoading = []
     try {
-      const res = await fetch(`${API_BASE}/crew?tenant_id=${encodeURIComponent(tenantId)}`)
+      const res = await apiFetch('/crew', { tenantId })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
       const data = await res.json()
       if (closed || thisLoad !== latestLoad) return

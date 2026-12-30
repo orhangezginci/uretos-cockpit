@@ -1,4 +1,5 @@
-import { API_BASE } from '../config'
+import { apiFetch } from './session'
+
 const TRAINING_BLOCKED_FROM_LEVEL = 3
 
 /**
@@ -42,12 +43,11 @@ const ERROR_TEXT = {
 }
 
 async function send(method, tenantId, path, data) {
-  const url = `${API_BASE}/crew/${path}`
   let res
   try {
-    res = method === 'DELETE'
-      ? await fetch(`${url}?tenant_id=${encodeURIComponent(tenantId)}`, { method })
-      : await fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tenant_id: tenantId, ...data }) })
+    res = await apiFetch(`/crew/${path}`, {
+      tenantId, method, ...(data && { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+    })
   } catch {
     throw new Error('Crew-Dienst nicht erreichbar')
   }
