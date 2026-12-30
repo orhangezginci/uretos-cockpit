@@ -1,11 +1,18 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
-import { MISSING_CONFIG } from './config'
+import SessionGate from './components/SessionGate.jsx'
+import { API_BASE } from './config'
 
-const root = ReactDOM.createRoot(document.getElementById('root'))
-root.render(MISSING_CONFIG.length === 0 ? <App /> : (
-  <p role="alert" style={{ margin: 0, padding: 32, minHeight: '100vh', boxSizing: 'border-box', background: '#0d1117', color: '#e6edf3', font: '18px system-ui, sans-serif' }}>
-    Das Cockpit ist nicht eingerichtet. Es fehlt: {MISSING_CONFIG.join(' und ')}.
-  </p>
-))
+if (window.location.hostname === '127.0.0.1') {
+  // Die Anmeldung gilt pro Rechnername, siehe Shell
+  window.location.hostname = 'localhost'
+} else {
+  ReactDOM.createRoot(document.getElementById('root')).render(API_BASE ? (
+    <SessionGate>{(tenantId) => <App tenantId={tenantId} />}</SessionGate>
+  ) : (
+    <p role="alert" style={{ margin: 0, padding: 32, minHeight: '100vh', boxSizing: 'border-box', background: '#0d1117', color: '#e6edf3', font: '18px system-ui, sans-serif' }}>
+      Das Cockpit ist nicht eingerichtet. Es fehlt: Adresse von uretOS.
+    </p>
+  ))
+}

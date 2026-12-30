@@ -43,7 +43,6 @@ import MachineLevelRow from './components/MachineLevelRow'
 import StatusTimeline from './components/StatusTimeline'
 import HallSummary from './components/HallSummary'
 import { placeNewItems } from './scene/defaultLayout'
-import { TENANT_ID } from './config'
 import './App.css'
 
 const FLOOR_Y = 0.02      // Maschinen stehen auf dem Boden
@@ -93,7 +92,7 @@ function redrawVein(scene, items, id) {
   )
 }
 
-export default function App() {
+export default function App({ tenantId }) {
     const canvasRef = useRef(null)
   const streamRef = useRef(null)
   const [streamStatus, setStreamStatus] = useState('disconnected')
@@ -486,8 +485,8 @@ export default function App() {
         if (d.block) throw new Error(d.block)
         if (!d.target) d.preview.moveTo(null)
         // Beim Umziehen zuerst zuweisen: klappt das nicht, bleibt alles, wie es war
-        if (assign) await assignMember(TENANT_ID, id, d.target)
-        if (unassign) await unassignMember(TENANT_ID, id, d.from)
+        if (assign) await assignMember(tenantId, id, d.target)
+        if (unassign) await unassignMember(tenantId, id, d.from)
       } catch (err) {
         if (sceneRef.current === scene) setAssignError(err.message)
       } finally {
@@ -682,12 +681,12 @@ export default function App() {
     const handleResize = () => engine.resize()
     window.addEventListener('resize', handleResize)
 
-    const crewFeed = createCrewFeed(TENANT_ID, setCrewData, setCrewError)
+    const crewFeed = createCrewFeed(tenantId, setCrewData, setCrewError)
     crewFeedRef.current = crewFeed
     crewFeed.load()
 
     const stream = subscribeShopfloorStream(
-      TENANT_ID,
+      tenantId,
       (incomingMachines) => {
         setMachines((prev) => {
           const byId = Object.fromEntries(prev.map((m) => [m.machine_id, m]))
@@ -1026,7 +1025,7 @@ export default function App() {
               ))}
               <MachineLevelRow
                 key={`${info.machine_id}-${hover.pinned}`}
-                tenantId={TENANT_ID}
+                tenantId={tenantId}
                 machineId={info.machine_id}
                 crewData={crewData}
                 editable={hover.pinned}
